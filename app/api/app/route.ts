@@ -1,4 +1,5 @@
 import {compactInventoryData,inventoryImage,restoreInventoryImages} from '../../inventory-images.mjs';
+import {projectInventoryIds} from '../../project-inventory.mjs';
 import {locationProgress} from '../../location-progress.mjs';
 import {after} from 'next/server';
 import {readDictionaries,mutateDictionary} from '../../dictionary-store.mjs';
@@ -12,7 +13,7 @@ import { validCoordinates, dayKey, inventoryFingerprint } from '../../operations
 import { initializeOnce } from '../../initialize-once.mjs';
 import { parseSmsAcknowledgement } from '../../sms-provider.mjs';
 import { planningWorkspace, savePlanningWorkspace } from '../../planning-store.mjs';
-import { readLocationEvidence, enrichLocation,setupLocationEvidence } from '../../location-evidence.mjs';
+import { readLocationEvidence, readInventoryGeography, enrichLocation,setupLocationEvidence } from '../../location-evidence.mjs';
 import { bulkInventoryEdit } from '../../inventory-bulk.mjs';
 import { validateRegisterFields } from '../../asset-register.mjs';
 import { assetBookings } from '../../asset-booking.mjs';
@@ -1121,6 +1122,12 @@ export async function GET(request: Request) {
     catch(error:any){return json({error:error.status?error.message:'Location status unavailable.'},error.status||500);}
   }
   if(action === "inventory-dictionaries") return json(await readDictionaries(env.DB));
+  if(action === "inventory-geography"){
+    const requested=Number(url.searchParams.get('projectId'));
+    if(!Number.isSafeInteger(requested)||requested<0)return json({error:'Invalid project.'},400);
+    try{return json(await readInventoryGeography(env.DB,user,requested||null));}
+    catch(error:any){return json({error:error.status?error.message:'Location filters are unavailable.'},error.status||500);}
+  }
   if (action === "planning-evidence") {
     try {
       const data=await readLocationEvidence(env.DB,user,Number(url.searchParams.get("radius")),Boolean(runtimeSecret("LOCATIONIQ_KEY")),url.searchParams.has("id")?Number(url.searchParams.get("id")):null);
@@ -1130,7 +1137,7 @@ export async function GET(request: Request) {
     catch(error:any) { return json({error:error.status ? error.message : "Unable to load location evidence."},error.status || 500); }
   }
   if (action === "planner-workspace") {
-    try { return json(await planningWorkspace(env.DB,user)); }
+    try { return json(await planningWorkspace(env.DB,user,url.searchParams.get("compact")==="1")); }
     catch (error: any) { return json({error:error.status ? error.message : 'Unable to load planning inventory.'},error.status || 500); }
   }
   if (action === "inventory") {
@@ -1148,12 +1155,16 @@ export async function GET(request: Request) {
         ${scoped ? "WHERE p.id IN (SELECT project_id FROM project_users WHERE user_id=?)" : ""}
         ORDER BY p.name,i.id
       `);
-      const rows = await (scoped ? rowsStmt.bind(user.id) : rowsStmt).all();
-      const schedules = scoped
-        ? await env.DB.prepare("SELECT * FROM flight_schedules WHERE project_id IN (SELECT project_id FROM project_users WHERE user_id=?)").bind(user.id).all()
-        : await env.DB.prepare("SELECT * FROM flight_schedules").all();
+      const scheduleFields = 'asset_id,project_id,stage,flight_status,start_at,end_at,duration_days';
+      const [rows,schedules,bookings] = await Promise.all([
+        (scoped ? rowsStmt.bind(user.id) : rowsStmt).all(),
+        scoped
+          ? env.DB.prepare(`SELECT ${scheduleFields} FROM flight_schedules WHERE project_id IN (SELECT project_id FROM project_users WHERE user_id=?)`).bind(user.id).all()
+          : env.DB.prepare(`SELECT ${scheduleFields} FROM flight_schedules`).all(),
+        assetBookings(env.DB),
+      ]);
       return json({
-        inventory: await (async()=>{const bookings=await assetBookings(env.DB);return centralInventory(rows.results as any[],schedules.results as any[]).filter(item=>validCoordinates(item.lat,item.lng)).map(item=>({...item,...bookings.get(item.inventoryDbId)}));})(),
+        inventory: centralInventory(rows.results as any[],schedules.results as any[]).filter(item=>validCoordinates(item.lat,item.lng)).map(item=>({...item,...bookings.get(item.inventoryDbId)})),
       });
     }
     const allowed = user.role === "admin" || Boolean(await env.DB.prepare("SELECT 1 FROM project_users WHERE project_id=? AND user_id=?").bind(projectId, user.id).first());
@@ -1161,8 +1172,7 @@ export async function GET(request: Request) {
     const rowsPromise = env.DB.prepare(`
       SELECT i.id AS inventory_id,${inventoryData} AS data
       FROM inventory i
-      LEFT JOIN inventory_projects ip ON ip.inventory_id=i.id AND ip.project_id=?
-      WHERE ip.project_id IS NOT NULL OR COALESCE(json_extract(i.data,'$.projectId'),1)=?
+      WHERE i.id IN (${projectInventoryIds})
       ORDER BY i.id
     `).bind(projectId, projectId).all<{ inventory_id: number; data: string }>();
     const [rows,schedules,bookingByInventory] = await Promise.all([rowsPromise,env.DB.prepare("SELECT asset_id,stage,flight_status,start_at,end_at,duration_days FROM flight_schedules WHERE project_id=?").bind(projectId).all<any>(),assetBookings(env.DB,Date.now(),projectId)]);
@@ -1318,6 +1328,7 @@ export async function GET(request: Request) {
     if (!projectId) return json({ assignments: [] });
     const allowed = user.role === "admin" || Boolean(await env.DB.prepare("SELECT 1 FROM project_users WHERE project_id=? AND user_id=?").bind(projectId, user.id).first());
     if (!allowed) return json({ error: "Forbidden" }, 403);
+    const assetId = Number(url.searchParams.get("assetId")) || 0;
     const rows = await env.DB.prepare(`
       SELECT va.*,u.name AS assignee_name,u.email AS assignee_email,i.data AS asset_data
       FROM validation_assignments va
@@ -1325,9 +1336,10 @@ export async function GET(request: Request) {
       LEFT JOIN inventory i ON CAST(json_extract(i.data,'$.id') AS INTEGER)=va.asset_id
       LEFT JOIN inventory_projects ip ON ip.inventory_id=i.id AND ip.project_id=va.project_id
       WHERE va.project_id=?
+        ${assetId ? 'AND va.asset_id=?' : ''}
         AND (i.id IS NULL OR ip.project_id IS NOT NULL OR COALESCE(json_extract(i.data,'$.projectId'),1)=va.project_id)
       ORDER BY va.updated_at DESC
-    `).bind(projectId).all<any>();
+    `).bind(projectId,...(assetId?[assetId]:[])).all<any>();
     return json({ assignments: (rows.results as any[]).filter(row=>{try{const asset=JSON.parse(row.asset_data||'null');return asset&&validCoordinates(asset.lat,asset.lng);}catch{return false;}}).map(({asset_data,report,...row}) => ({ ...row, report: JSON.parse(report || "{}"), asset: asset_data ? JSON.parse(asset_data) : null })) });
   }
   if (action === "photo") {
@@ -1356,7 +1368,8 @@ export async function GET(request: Request) {
     if (!projectId) return json({ schedules: [] });
     const allowed = user.role === "admin" || Boolean(await env.DB.prepare("SELECT 1 FROM project_users WHERE project_id=? AND user_id=?").bind(projectId, user.id).first());
     if (!allowed) return json({ error: "Forbidden" }, 403);
-    const rows = await env.DB.prepare("SELECT * FROM flight_schedules WHERE project_id=? ORDER BY updated_at DESC").bind(projectId).all();
+    const assetId = Number(url.searchParams.get("assetId")) || 0;
+    const rows = await env.DB.prepare(`SELECT * FROM flight_schedules WHERE project_id=? ${assetId?'AND asset_id=?':''} ORDER BY updated_at DESC`).bind(projectId,...(assetId?[assetId]:[])).all();
     return json({ schedules: rows.results });
   }
   if (action === "notification-audit" && (user.role === "admin" || user.role === "creator")) {

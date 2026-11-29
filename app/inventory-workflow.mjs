@@ -18,8 +18,25 @@ export function regionOption(area){
   return {value:`region:${name}`,label:name.replace(/\b\p{L}/gu,c=>c.toUpperCase()).replace(/\bEs\b/g,'es')};
 }
 export function matchesGeography(board,evidence,filters,now=Date.now()){
-  const geo=inventoryGeography(board,evidence,now);
-  return GEO_LEVELS.every(([key])=>!filters[key]||(filters[key]==='__missing__'?!geo[key]:(geo[key]?.key===filters[key]||(key==='region'&&geo.region&&regionOption(geo.region).value===filters[key]))));
+  let geography;
+  return GEO_LEVELS.every(([key])=>!filters[key]||matchesArea(key,(geography??=inventoryGeography(board,evidence,now))[key],filters[key]));
+}
+function matchesArea(key,area,filter){
+  return filter==='__missing__'?!area:area?.key===filter||(key==='region'&&area&&regionOption(area).value===filter);
+}
+export function inventoryFilterGeography(boards,evidence,filters,now=Date.now()){
+  const levels=Object.fromEntries(GEO_LEVELS.map(([key])=>[key,new Map()]));let ready=0;
+  for(const board of boards){
+    const geography=inventoryGeography(board,evidence,now);
+    if(geography.ready)ready++;
+    for(const [key] of GEO_LEVELS){
+      const area=geography[key];
+      if(area){const option=key==='region'?regionOption(area):{value:area.key,label:area.name};levels[key].set(option.value,option.label);}
+      if(filters[key]&&!matchesArea(key,area,filters[key]))break;
+    }
+  }
+  const options=Object.fromEntries(GEO_LEVELS.map(([key])=>[key,[...levels[key]].map(([value,label])=>({value,label})).sort((a,b)=>a.label.localeCompare(b.label)||a.value.localeCompare(b.value))]));
+  return {options,ready};
 }
 export function geographyOptions(boards,evidence,filters,level,now=Date.now()){
   const index=GEO_LEVELS.findIndex(([key])=>key===level);

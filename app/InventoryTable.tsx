@@ -3,7 +3,7 @@ import {DEFAULT_DICTIONARIES,dictionaryLabel} from './inventory-dictionaries.mjs
 import SearchSelect from './SearchSelect';
 import {useEffect,useMemo,useState,useRef} from 'react';
 import {Download,RefreshCw,Plus,FileUp,ArrowUpDown,X,Map,Table2,PanelsTopLeft,SlidersHorizontal} from 'lucide-react';
-import {GEO_LEVELS,geographyOptions,changeGeography,inventoryGeography,inventoryCsv} from './inventory-workflow.mjs';
+import {GEO_LEVELS,inventoryFilterGeography,changeGeography,inventoryGeography,inventoryCsv} from './inventory-workflow.mjs';
 import {markerState} from './map-symbols.mjs';
 const estimatedPole=(b:any)=>b?.mediaType==='lamp-post'&&b.positionSource==='estimated-road-stretch'&&b.positionVerified!==true;
 import {assetPriority,registrationNumber} from './asset-register.mjs';
@@ -17,10 +17,10 @@ export function InventoryControls({summaryFilter="",onClearSummary,enrichmentPen
  type,onType,status,onStatus,flight,onFlight,vendor,onVendor,priority='',onPriority,onRefresh,onReset,
  onAdd,onRoad,onImport,onTemplate,canManage,isAdmin,projectFilter,onProject,projectNames,view,onView,message,central=false}:any){
  const [expanded,setExpanded]=useState(false);
- const vendors=[...new Set(boards.map((b:any)=>b.owner).filter(Boolean))].sort() as string[];
- const ready=boards.filter((b:any)=>inventoryGeography(b,evidence).ready).length;
+ const vendors=useMemo(()=>[...new Set(boards.map((b:any)=>b.owner).filter(Boolean))].sort() as string[],[boards]);
+ const {options,ready}=useMemo(()=>inventoryFilterGeography(boards,evidence,geo),[boards,evidence,geo]);
  const active=Number(Boolean(summaryFilter))+Number(excludeFabricated)+Object.values(geo).filter(Boolean).length+Number(type!=='All types')+Number(Boolean(vendor))+Number(Boolean(priority))+Number(status!=='All status')+Number(flight!=='All flight status')+Number(projectFilter!=='All projects');
- function areaSelect(key:string,title:string){return <label key={key}>{title}<SearchSelect aria-label={`Inventory ${title}`} disabled={geoLoading} value={geo[key]} onChange={e=>onGeo(changeGeography(geo,key,e.target.value))}><option value="">All {title.toLowerCase()}</option><option value="__missing__">Not available / stale</option>{geographyOptions(boards,evidence,geo,key).map((o:any)=><option key={o.value} value={o.value}>{o.label}</option>)}</SearchSelect></label>;}
+ function areaSelect(key:string,title:string){return <label key={key}>{title}<SearchSelect aria-label={`Inventory ${title}`} disabled={geoLoading} value={geo[key]} onChange={e=>onGeo(changeGeography(geo,key,e.target.value))}><option value="">All {title.toLowerCase()}</option><option value="__missing__">Not available / stale</option>{options[key].map((o:any)=><option key={o.value} value={o.value}>{o.label}</option>)}</SearchSelect></label>;}
  return <section className="inventory-controls" aria-label="Inventory controls">
   <header className="inventory-register-head">
    <div className="inventory-title"><h1>{central?'All-project map':'Inventory'}</h1><span>{loading?'Loading…':`${rows.length} of ${boards.length} Assets`}</span>{enrichmentPending>0&&<small role="status">Location details queued: {enrichmentPending} assets</small>}</div>
@@ -66,7 +66,7 @@ export function InventoryControls({summaryFilter="",onClearSummary,enrichmentPen
 export default function InventoryTable({dictionaries=DEFAULT_DICTIONARIES,boards,rows,evidence,selected,onSelection,onOpen,onLocate,onReset,onAssign,onRemove,onBulkEdit,onVerifyGps,onSharedPhoto,canManage,canAssign=canManage,loading,projectName,focusedId,focusRevision,central=false}:any){
  const [page,setPage]=useState(1),[size,setSize]=useState(25),[sort,setSort]=useState('street'),[direction,setDirection]=useState(1);
  const scrollRef=useRef<HTMLDivElement>(null);
- const signature=JSON.stringify([rows.map((b:any)=>b.id),sort,direction,size]);
+ const signature=useMemo(()=>JSON.stringify([rows.map((b:any)=>b.id),sort,direction,size]),[rows,sort,direction,size]);
  useEffect(()=>setPage(1),[signature]);
  const sorted=useMemo(()=>[...rows].sort((a,b)=>{
   const av=sort==='faces'?Number(a.faces):sort==='flight'?markerState(a):String(a[sort]??'');
@@ -88,7 +88,8 @@ export default function InventoryTable({dictionaries=DEFAULT_DICTIONARIES,boards
   });
   return()=>cancelAnimationFrame(frame);
  },[focusedId,focusRevision,safePage,sorted,size]);
- const selectedSet=new Set(selected),selectedRows=boards.filter((b:any)=>selectedSet.has(b.id));
+ const selectedSet=useMemo(()=>new Set(selected),[selected]);
+ const selectedRows=useMemo(()=>selectedSet.size?boards.filter((b:any)=>selectedSet.has(b.id)):[],[boards,selectedSet]);
  const allPage=shown.length>0&&shown.every((b:any)=>selectedSet.has(b.id));
  function toggle(ids:number[],add:boolean){onSelection(add?[...new Set([...selected,...ids])]:selected.filter((id:number)=>!ids.includes(id)));}
  function sortButton(key:string,title:string){return <button onClick={()=>{setDirection(sort===key?-direction:1);setSort(key);}}>{title}<ArrowUpDown size={12}/></button>;}

@@ -4,12 +4,14 @@ import DeleteProjectModal from './DeleteProjectModal';
 import {DEFAULT_DICTIONARIES} from './inventory-dictionaries.mjs';
 import SearchSelect from './SearchSelect';
 
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from 'react';
 import WorkspaceDock from './WorkspaceDock';
+import WorkspacePagination,{useWorkspacePage} from './WorkspacePagination';
 import type { DecisionSettings } from './PlanningDecision';
 import { defaultDecision, decisionSettings } from './planning-decision.mjs';
 import { markerSize, markerHtml, markerState } from './map-symbols.mjs';
+import {mapOverview} from './map-overview.mjs';
 import { InventorySummary, PlanSelectionButton, PlanningMapLegend } from './PlannerUI';
 import {centralProjectView} from './central-map.mjs';
 import {groupLamppostRoutes,uniqueImageReferences} from './lamppost-routes.mjs';
@@ -85,6 +87,7 @@ function Deferred({ children, label = 'Loading…' }: { children: ReactNode; lab
   return <Suspense fallback={<div className="deferred-panel" role="status">{label}</div>}>{children}</Suspense>;
 }
 
+const EMPTY_BILLBOARDS:Billboard[]=[];
 const DISTRICT_RENAMES: Record<string, string> = {
   Kariakooo: "Gaden",
   Kariakoo: "Gaden",
@@ -764,11 +767,13 @@ export default function Home() {
   const tileRef = useRef<TileLayer | null>(null);
   const labelsRef = useRef<TileLayer | null>(null);
   const markersRef = useRef<Map<number, LeafletMarker>>(new Map());
+  const clusterMarkersRef = useRef<Map<string,{marker:LeafletMarker;cluster:any}>>(new Map());
   const markerRenderGenerationRef = useRef(0);
   const extentFitTimerRef = useRef<number | null>(null);
   const leafletRef = useRef<any>(null);
   const lastExtentFitRef = useRef("");
   const [projectBillboards, setBillboards] = useState<Billboard[]>([]);
+  const loadedProjectRef = useRef<{key:string;at:number}|null>(null);
   const [roadOpen,setRoadOpen]=useState(false);
   const [poleBoards,setPoleBoards]=useState<Billboard[]|null>(null);
   const [sharedPhotoBoards,setSharedPhotoBoards]=useState<Billboard[]|null>(null);
@@ -873,6 +878,9 @@ export default function Home() {
   const planningScope = activeTab === "planner" && mapPurpose === "planning" && Boolean(user && ["admin", "creator", "planner"].includes(user.role));
   const inventoryScope = activeTab === "planner" && mapPurpose === "inventory" && Boolean(user && ["admin","creator","viewer"].includes(user.role));
   const centralScope=inventoryScope&&user?.role==="admin"&&currentProjectId===0;
+  const mapTab=activeTab==="planner";
+  const libraryTab=activeTab==="library";
+  const projectInventoryRequired=(mapTab&&!planningScope)||libraryTab||['flighting','tracker','costs','operations'].includes(activeTab);
   const [centralProject,setCentralProject]=useState("all");
   const [centralAssignmentBoards,setCentralAssignmentBoards]=useState<Billboard[]|null>(null);
   const [projectRemovalBoards,setProjectRemovalBoards]=useState<Billboard[]|null>(null);
@@ -898,10 +906,13 @@ export default function Home() {
   const [inventoryDetailCategory,setInventoryDetailCategory]=useState("overview");
   const [bulkEditBoards,setBulkEditBoards]=useState<Billboard[]|null>(null);
   const inventoryDetailRef=useRef<HTMLElement|null>(null);
-  const centralAllBoards=useMemo<Billboard[]>(()=>centralProjectView(projectBillboards),[projectBillboards]);
-  const centralBoards=useMemo<Billboard[]>(()=>centralProjectView(projectBillboards,centralProject,Date.now(),mapFlightFilter),[projectBillboards,centralProject,mapFlightFilter]);
-  const billboards:Billboard[] = planningScope ? planningInventory : centralScope?centralBoards:projectBillboards;
+  const activeInventoryScope=`${user?.id}:${user?.role}:${currentProjectId}:`;
+  const inventoryMatchesProject=!user||Boolean(loadedProjectRef.current?.key.startsWith(activeInventoryScope));
+  const centralAllBoards=useMemo<Billboard[]>(()=>centralScope&&inventoryMatchesProject?centralProjectView(projectBillboards):[],[projectBillboards,centralScope,inventoryMatchesProject]);
+  const centralBoards=useMemo<Billboard[]>(()=>!centralScope||!inventoryMatchesProject?[]:centralProject==='all'&&mapFlightFilter==='All flight status'?centralAllBoards:centralProjectView(projectBillboards,centralProject,Date.now(),mapFlightFilter),[projectBillboards,centralAllBoards,centralProject,mapFlightFilter,centralScope,inventoryMatchesProject]);
+  const billboards:Billboard[] = planningScope ? planningInventory : centralScope?centralBoards:inventoryMatchesProject?projectBillboards:EMPTY_BILLBOARDS;
   const shortlist = planningScope ? planningShortlist : projectShortlist;
+  const shortlistSet=useMemo(()=>new Set(shortlist),[shortlist]);
   const setShortlist = planningScope ? setPlanningShortlist : setProjectShortlist;
   const costs = planningScope ? planningCosts : projectCosts;
   const setCosts = planningScope ? setPlanningCosts : setProjectCosts;
@@ -938,7 +949,6 @@ export default function Home() {
   const [validationSaving, setValidationSaving] = useState(false);
   const [validationApprovalDrafts, setValidationApprovalDrafts] = useState<Record<number, string>>({});
   const [validationApprovalSaving, setValidationApprovalSaving] = useState<Record<number, boolean>>({});
-  const [notificationSummary, setNotificationSummary] = useState({ records: 0, recipientEmails: 0, sent: 0, failed: 0, skipped: 0 });
   const selectionBoxRef = useRef<any>(null);
   const selectionStartRef = useRef<any>(null);
 
@@ -1029,7 +1039,7 @@ export default function Home() {
     if (!user || !planningScope || !["admin", "creator", "planner"].includes(user.role)) return;
     const controller = new AbortController();
     setPlanningLoading(true); setPlanningLoadError("");
-    fetch("/api/app?action=planner-workspace", {signal:controller.signal})
+    fetch("/api/app?action=planner-workspace&compact=1", {signal:controller.signal})
       .then(async response => {
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || "Unable to load planning inventory.");
@@ -1072,13 +1082,13 @@ export default function Home() {
     if(user?.role==="viewer"){setInventoryEvidence({});setInventoryGeoLoading(false);setInventoryGeoError("");return;}
     const controller=new AbortController();
     setInventoryEvidence({});setInventoryGeoLoading(true);setInventoryGeoError("");
-    fetch('/api/app?action=planning-evidence&radius=1000',{signal:controller.signal})
+    fetch(`/api/app?action=inventory-geography&projectId=${currentProjectId}`,{signal:controller.signal})
       .then(async response=>{const data=await response.json();if(!response.ok)throw new Error(data.error||'Unable to load location filters.');
         if(!controller.signal.aborted)setInventoryEvidence(data.evidence??{});})
       .catch(error=>{if(!controller.signal.aborted)setInventoryGeoError(error.message);})
       .finally(()=>{if(!controller.signal.aborted)setInventoryGeoLoading(false);});
     return()=>controller.abort();
-  },[inventoryScope,user?.id,projectLoadRevision]);
+  },[inventoryScope,user?.id,currentProjectId,projectLoadRevision]);
   useEffect(()=>{
     if(!mapReady||!mapNode.current)return;
     let frame=0;
@@ -1088,7 +1098,7 @@ export default function Home() {
   },[mapReady]);
 
   useEffect(() => {
-    if (!user || activeTab==="inventory-summary" || !projectsLoaded || currentProjectId === null || currentProjectId === undefined) return;
+    if (!user || !projectInventoryRequired || !projectsLoaded) return;
     let cancelled = false;
     const controller = new AbortController();
     setProjectLoadError('');
@@ -1099,6 +1109,7 @@ export default function Home() {
     if (user.role !== "admin") {
       if (!projectsLoaded) return () => { cancelled = true; controller.abort(); };
       if (!projects.some((project) => Number(project.id) === Number(currentProjectId))) {
+        loadedProjectRef.current=null;
         setBillboards([]);
         setSelected(null);
         setLoading(false);
@@ -1110,59 +1121,34 @@ export default function Home() {
       if (!response.ok) throw new Error(`Unable to load project data (${response.status})`);
       return response.json();
     };
+    const key=activeInventoryScope+projectLoadRevision;
+    const previous=loadedProjectRef.current;
+    if(previous?.key===key&&Date.now()-previous.at<30000){setLoading(false);return;}
+    const sameScope=inventoryMatchesProject;
     setLoading(true);
-    setBillboards([]);
-    setSelected(null);
-    setProjectShortlist([]); setProjectCosts({});
-    setFlightSchedules([]);
-    setProjectContacts([]);
-    setValidationAssignments([]);
-    setNotificationSummary({ records: 0, recipientEmails: 0, sent: 0, failed: 0, skipped: 0 });
-    if ((user.role === "admin" || user.role === "viewer") && currentProjectId === 0) {
-      read("/api/app?action=inventory&allProjects=1&compact=1")
-        .then((inventoryData) => {
-          if (cancelled) return;
-          const inventory = inventoryData?.inventory ?? [];
-          setBillboards(
-            inventory.map((item: Billboard) => ({
-              ...item,
-              district: renameDistrict(item.district),
-            })),
-          );
-          setFlightSchedules([]);
-          setProjectContacts([]);
-          setValidationAssignments([]);
-          setNotificationSummary({ records: 0, recipientEmails: 0, sent: 0, failed: 0, skipped: 0 });
-        }).catch(()=>{if(!cancelled)setProjectLoadError('Unable to load the map. Check your connection and try again.');}).finally(()=>{if(!cancelled)setLoading(false);});
-      return () => { cancelled = true; controller.abort(); };
-    }
-    // Display the inventory as soon as it arrives; secondary panels must not
-    // hold the map behind photos, notification history, or slower requests.
-    read(`/api/app?action=inventory&compact=1&projectId=${currentProjectId}`).then(async (inventoryData) => {
-      if (cancelled) return;
-      // Loading is read-only: an intentionally empty project stays empty.
-      const inventory = inventoryData?.inventory ?? [];
-      if (cancelled) return;
-      if (inventoryData) {
-        setBillboards(
-          inventory.map((item: Billboard) => ({
-            ...item,
-            district: renameDistrict(item.district),
-          })),
-        );
-      }
-    }).catch(()=>{if(!cancelled)setProjectLoadError('Unable to load the map. Check your connection and try again.');}).finally(()=>{if(!cancelled)setLoading(false);});
+    if(!sameScope){setBillboards([]);loadedProjectRef.current=null;}
+    const all=(user.role==="admin"||user.role==="viewer")&&currentProjectId===0;
+    read(`/api/app?action=inventory&compact=1&${all?"allProjects=1":`projectId=${currentProjectId}`}`).then(inventoryData=>{
+      if(cancelled)return;
+      loadedProjectRef.current={key,at:Date.now()};
+      setBillboards((inventoryData.inventory??[]).map((item:Billboard)=>({...item,district:renameDistrict(item.district)})));
+    }).catch(()=>{if(!cancelled)setProjectLoadError('Unable to load project inventory. Check your connection and try again.');}).finally(()=>{if(!cancelled)setLoading(false);});
     return () => { cancelled = true; controller.abort(); };
-  }, [user?.id,user?.role, currentProjectId, projectLoadRevision, projectsLoaded, projects,activeTab==="inventory-summary"]);
+  }, [user?.id,user?.role,currentProjectId,projectLoadRevision,projectsLoaded,projects,projectInventoryRequired]);
 
-  const locationCoordinateKey=useMemo(()=>billboards.map(board=>`${board.inventoryDbId}:${board.lat}:${board.lng}`).join("|"),[billboards]);
-  const needsLocationUpdates=inventoryScope&&billboards.some(board=>{
+  useEffect(()=>{
+    setSelected(null);setProjectShortlist([]);setProjectCosts({});
+    setFlightSchedules([]);setProjectContacts([]);setValidationAssignments([]);
+  },[currentProjectId,user?.id,user?.role]);
+
+  const locationCoordinateKey=useMemo(()=>inventoryScope?billboards.map(board=>`${board.inventoryDbId}:${board.lat}:${board.lng}`).join("|"):"",[billboards,inventoryScope]);
+  const needsLocationUpdates=useMemo(()=>inventoryScope&&billboards.some(board=>{
     const address=board.locationAddress;
     return !address||address.status==='pending'||Number(address.lat)!==Number(board.lat)||Number(address.lng)!==Number(board.lng);
-  });
+  }),[billboards,inventoryScope]);
   useEffect(()=>{
     setEnrichmentPending(0);
-    if(!user||!inventoryScope||!needsLocationUpdates||!billboards.length)return;
+    if(!user||!inventoryScope||currentProjectId<=0||!needsLocationUpdates||!billboards.length)return;
     const controller=new AbortController();let timer:ReturnType<typeof setTimeout>,since=Date.now()-30000,failures=0;
     async function refreshLocations(){
       try{
@@ -1182,25 +1168,39 @@ export default function Home() {
     return()=>{controller.abort();clearTimeout(timer);};
   },[inventoryScope,needsLocationUpdates,currentProjectId,user?.id,projectLoadRevision,locationCoordinateKey]);
 
-  const needsProjectPanels=['flighting','tracker','costs','field'].includes(activeTab)||Boolean(selected)||sharePanelOpen;
+  const showFlighting=activeTab==="flighting";
+  const showTracker=activeTab==="tracker"||activeTab==="costs";
+  const detailFlightId=inventoryScope&&currentProjectId>0&&inventoryDetailCategory==="flight"?selected?.id:undefined;
+  const validationAssetId=inventoryScope&&currentProjectId>0&&inventoryDetailCategory==="validation"?selected?.id:undefined;
+  const needsFlightSchedules=showFlighting||showTracker||Boolean(detailFlightId);
+  const scheduleAssetId=showFlighting||showTracker?undefined:detailFlightId;
   useEffect(()=>{
-    if(!user||!projectsLoaded||currentProjectId<=0||!needsProjectPanels)return;
+    if(!user||!projectsLoaded||currentProjectId<=0||!needsFlightSchedules)return;
     if(user.role!=='admin'&&!projects.some(project=>project.id===currentProjectId))return;
-    let cancelled=false;const controller=new AbortController();
-    const read=async(url:string)=>{const response=await fetch(url,{signal:controller.signal});if(!response.ok)throw Error('Project panel unavailable');return response.json();};
-    const panels: [string, (data: any)=>void][] = [
-      ['flight-schedules', data=>setFlightSchedules(data.schedules ?? [])],
-      ['project-contacts', data=>setProjectContacts(data.contacts ?? [])],
-      ['validation-assignments', data=>setValidationAssignments(data.assignments ?? [])],
-      ['notification-audit&summaryOnly=1&from=0', data=>setNotificationSummary(data.summary)],
-    ];
-    for (const [action, update] of panels) {
-      if (user.role==='viewer' && ['project-contacts','validation-assignments'].includes(action)) continue;
-      if (action.startsWith('notification-audit') && !['admin','creator'].includes(user.role)) continue;
-      void read(`/api/app?action=${action}&projectId=${currentProjectId}`).then(data=>{if(!cancelled)update(data);}).catch(()=>{if(!cancelled)setProjectLoadError('Some project panels could not load. Retry to refresh their information.');});
-    }
-    return()=>{cancelled=true;controller.abort();};
-  },[user?.id,user?.role,currentProjectId,projectsLoaded,projectLoadRevision,needsProjectPanels]);
+    const controller=new AbortController();
+    fetch(`/api/app?action=flight-schedules&projectId=${currentProjectId}${scheduleAssetId===undefined?'':`&assetId=${scheduleAssetId}`}`,{signal:controller.signal})
+      .then(r=>{if(!r.ok)throw Error();return r.json();}).then(d=>{if(!controller.signal.aborted)setFlightSchedules(d.schedules??[]);})
+      .catch(()=>{if(!controller.signal.aborted)setProjectLoadError('Flight schedules could not load. Retry to refresh them.');});
+    return()=>controller.abort();
+  },[user?.id,user?.role,currentProjectId,projects,projectsLoaded,projectLoadRevision,needsFlightSchedules,scheduleAssetId]);
+  useEffect(()=>{
+    if(!showFlighting||!user||!['admin','creator'].includes(user.role)||currentProjectId<=0)return;
+    const controller=new AbortController();
+    fetch(`/api/app?action=project-contacts&projectId=${currentProjectId}`,{signal:controller.signal})
+      .then(r=>{if(!r.ok)throw Error();return r.json();}).then(d=>{if(!controller.signal.aborted)setProjectContacts(d.contacts??[]);})
+      .catch(()=>{if(!controller.signal.aborted)setProjectLoadError('Project contacts could not load. Retry to refresh them.');});
+    return()=>controller.abort();
+  },[showFlighting,user?.id,user?.role,currentProjectId,projectLoadRevision]);
+  useEffect(()=>{
+    if(!user||!['admin','creator'].includes(user.role)||validationAssetId===undefined)return;
+    const controller=new AbortController();
+    fetch(`/api/app?action=validation-assignments&projectId=${currentProjectId}&assetId=${validationAssetId}`,{signal:controller.signal})
+      .then(r=>{if(!r.ok)throw Error();return r.json();}).then(d=>{if(!controller.signal.aborted)setValidationAssignments(d.assignments??[]);})
+      .catch(()=>{if(!controller.signal.aborted)setProjectLoadError('Field validation could not load. Retry to refresh it.');});
+    if(!users.length)void fetch('/api/app?action=users',{signal:controller.signal}).then(r=>r.ok?r.json():null)
+      .then(d=>{if(!controller.signal.aborted&&d?.users)setUsers(d.users);}).catch(()=>{});
+    return()=>controller.abort();
+  },[user?.id,user?.role,currentProjectId,projectLoadRevision,validationAssetId]);
 
   const districts = useMemo(
     () => Array.from(new Set(billboards.map((item) => item.district))).sort(),
@@ -1213,6 +1213,7 @@ export default function Home() {
   );
 
   const {filtered,centralFilterBoards} = useMemo(() => {
+    if(!mapTab&&!showFlighting)return {filtered:[] as Billboard[],centralFilterBoards:[] as Billboard[]};
     const term = inventoryScope ? "" : query.trim().toLowerCase();
     const allProjectsMode = planningScope || (user?.role === "admin" && currentProjectId === 0);
     const filterBoards = (boards:Billboard[]) => boards.filter((item) => {
@@ -1249,14 +1250,14 @@ export default function Home() {
       return (activeTab!=='planner'||!summaryAssetSet||summaryAssetSet.has(item.inventoryDbId??item.id)) && (!inventoryScope||!excludeFabricated||item.mediaType!=='fabricated-banner') && matchesSearch && matchesProject && matchesDistrict && matchesAvailability && matchesBoardType && matchesFaces && matchesFlightStatus && matchesLocation && matchesVendor && matchesPriority;
     });
     return {filtered:filterBoards(billboards),centralFilterBoards:centralScope?filterBoards(centralAllBoards):[]};
-  }, [activeTab,summaryAssetSet,excludeFabricated,centralAllBoards,billboards, query, user?.role, currentProjectId, planningScope,centralScope, allProjectsProjectFilter, district, availability, boardTypeFilter, facesFilter, mapFlightFilter,inventoryScope,inventoryEvidence,inventoryGeo,inventoryVendor,inventoryPriority]);
+  }, [mapTab,showFlighting,summaryAssetSet,excludeFabricated,centralAllBoards,billboards, query, user?.role, currentProjectId, planningScope,centralScope, allProjectsProjectFilter, district, availability, boardTypeFilter, facesFilter, mapFlightFilter,inventoryScope,inventoryEvidence,inventoryGeo,inventoryVendor,inventoryPriority]);
 
   const visibleAssets = useMemo(
     () =>
       showSelectedOnly
-        ? filtered.filter((item) => shortlist.includes(item.id))
+        ? filtered.filter((item) => shortlistSet.has(item.id))
         : filtered,
-    [filtered, shortlist, showSelectedOnly],
+    [filtered, shortlistSet, showSelectedOnly],
   );
   const visibleAssetsById = useMemo(() => new Map(visibleAssets.map((item) => [item.id, item])), [visibleAssets]);
   const markerInteractionsRef = useRef<any>(null);
@@ -1268,7 +1269,7 @@ export default function Home() {
     inventoryScope,
     inventoryView,
     planningScope,
-    shortlist,
+    shortlistSet,
     setInventoryFocusedId,
     setInventoryFocusRevision,
     setSelected,
@@ -1334,6 +1335,7 @@ export default function Home() {
   }, [selected?.id, flightByAssetId]);
 
   const imageLibraryItems = useMemo(() => {
+    if(!libraryTab)return [];
     const fromInventory = billboards
       .map((item) => {
         const image = billboardImageUrl(item);
@@ -1379,9 +1381,10 @@ export default function Home() {
       })
       .filter(Boolean) as Array<{ id: string; title: string; subtitle: string; image: string; originalImage: string; lat: number; lng: number; assetId: number | null; mediaType: string; photoSharedAt: number; faceCount: number; area: string; source: string }>;
     return [...fromInventory, ...fromCollections];
-  }, [billboards, fieldCollections]);
+  }, [libraryTab,billboards, fieldCollections]);
 
   const imageLibraryRouteGroups = useMemo(() => {
+    if(!libraryTab||!imageLibraryItems.length)return [];
     const imageByAssetId=new Map(imageLibraryItems.filter(item=>item.source==='Inventory'&&item.assetId!==null).map(item=>[item.assetId!,item]));
     return groupLamppostRoutes(billboards)
       .map(route=>{
@@ -1391,7 +1394,7 @@ export default function Home() {
           areas:[...new Set(route.boards.map(board=>board.district).filter(Boolean))], photos, photo:photos[0] };
       })
       .filter(route=>route.photos.length>0);
-  },[billboards,imageLibraryItems]);
+  },[libraryTab,billboards,imageLibraryItems]);
 
   const imageLibraryGroups = useMemo(() => {
     const grouped = new Map<string, typeof imageLibraryItems>();
@@ -1405,14 +1408,20 @@ export default function Home() {
       .map(([area, items]) => ({ area, items }))
       .sort((a, b) => a.area.localeCompare(b.area));
   }, [imageLibraryItems]);
+  const libraryPhotoRows=useMemo(()=>imageLibraryGroups.flatMap(group=>group.items.map(item=>({area:group.area,item}))),[imageLibraryGroups]);
+  const libraryPhotoPage=useWorkspacePage(libraryPhotoRows,String(currentProjectId),48);
+  const libraryRoutePage=useWorkspacePage(imageLibraryRouteGroups,String(currentProjectId),24);
+  const visibleLibraryGroups=Array.from(libraryPhotoPage.rows.reduce((groups,{area,item})=>{
+    if(!groups.has(area))groups.set(area,[]);
+    groups.get(area)!.push(item);
+    return groups;
+  },new Map<string,typeof imageLibraryItems>()));
 
-  const plannedAssets = useMemo(
-    () =>
-      shortlist
-        .map((id) => billboards.find((item) => item.id === id))
-        .filter(Boolean) as Billboard[],
-    [billboards, shortlist],
-  );
+  const plannedAssets = useMemo(()=>{
+    if(!shortlist.length||!mapTab)return [];
+    const byId=new Map(billboards.map(item=>[item.id,item]));
+    return shortlist.map(id=>byId.get(id)).filter(Boolean) as Billboard[];
+  },[billboards,shortlist,mapTab]);
 
   const itemTotal = (id: number) => {
     const item = costs[id];
@@ -1448,13 +1457,7 @@ export default function Home() {
         maxZoom: 19,
         attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>',
       }).addTo(map);
-      labelsRef.current = L.tileLayer(
-        "https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}",
-        { maxZoom: 19, opacity: 0 },
-      ).addTo(map);
-      labelsRef.current.setOpacity(0);
       if (cancelled) return;
-      labelsRef.current.setOpacity(baseMap === "satellite" ? 1 : 0);
       L.control.zoom({ position: "bottomright" }).addTo(map);
       setMapReady(true);
     }).catch((error) => {
@@ -1469,6 +1472,9 @@ export default function Home() {
       if(extentFitTimerRef.current)clearTimeout(extentFitTimerRef.current);
       mapRef.current?.remove();
       mapRef.current = null;
+      labelsRef.current = null;
+      markersRef.current.clear();
+      clusterMarkersRef.current.clear();
       setMapReady(false);
     };
   }, [user, sharedProject]);
@@ -1485,7 +1491,14 @@ export default function Home() {
     const imageryAttribution = 'Imagery &copy; Esri, Maxar, Earthstar Geographics, and the GIS User Community';
     mapRef.current?.attributionControl.removeAttribution(osmAttribution).removeAttribution(imageryAttribution);
     mapRef.current?.attributionControl.addAttribution(baseMap === "satellite" ? imageryAttribution : osmAttribution);
-    labelsRef.current?.setOpacity(baseMap === "satellite" ? 1 : 0);
+    const map=mapRef.current,L=leafletRef.current;
+    if(map&&L&&baseMap==="satellite"){
+      labelsRef.current??=L.tileLayer(
+        "https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}",
+        { maxZoom: 19 },
+      );
+      if(labelsRef.current&&!map.hasLayer(labelsRef.current))labelsRef.current.addTo(map);
+    }else labelsRef.current?.remove();
   }, [baseMap, mapReady]);
 
   function focusItem(item: Billboard, openDetails = true) {
@@ -1843,19 +1856,43 @@ export default function Home() {
   useEffect(() => {
     const generation = ++markerRenderGenerationRef.current;
     let frame = 0;
-    if (!mapRef.current || !mapReady) return;
+    if (!mapTab || (inventoryScope&&inventoryView==="table") || !mapRef.current || !mapReady) return;
     const L = leafletRef.current;
     if (!L) return;
-    if (!billboards.length) {
-      markersRef.current.forEach((marker) => marker.remove());
-      markersRef.current.clear();
-      return;
-    }
     // Thousands of off-screen DOM markers make Leaflet pan/zoom and React
     // selection updates expensive. Keep a generous viewport buffer so nearby
     // markers are ready before they enter the screen; inventory remains whole.
-    const viewport = mapRef.current.getBounds().pad(0.55);
-    const renderedAssets = visibleAssets.filter((item) => viewport.contains([item.lat, item.lng]));
+    const map=mapRef.current,viewport=map.getBounds().pad(0.35);
+    const south=viewport.getSouth(),north=viewport.getNorth(),west=viewport.getWest(),east=viewport.getEast();
+    const inView=visibleAssets.filter(item=>item.lat>=south&&item.lat<=north&&item.lng>=west&&item.lng<=east);
+    const zoom=map.getZoom();
+    const {singles:renderedAssets,clusters}=mapOverview(inView,zoom,item=>map.project([item.lat,item.lng],zoom),new Set([selected?.id,inventoryScope?inventoryFocusedId:null]));
+    const clusterKeys=new Set(clusters.map(cluster=>cluster.key));
+    for(const [key,entry] of clusterMarkersRef.current){
+      if(!clusterKeys.has(key)){entry.marker.remove();clusterMarkersRef.current.delete(key);}
+    }
+    for(const cluster of clusters){
+      const [[south,west],[north,east]]=cluster.bounds,center:[number,number]=[(south+north)/2,(west+east)/2];
+      const label=`${cluster.count} assets. Zoom in to view individual locations.`;
+      const icon=()=>L.divIcon({className:"asset-map-cluster",html:`<span>${cluster.count}</span>`,iconSize:[38,38],iconAnchor:[19,19]});
+      const existing=clusterMarkersRef.current.get(cluster.key);
+      if(existing){
+        if(existing.cluster.count!==cluster.count)existing.marker.setIcon(icon());
+        if(!existing.marker.getLatLng().equals(center))existing.marker.setLatLng(center);
+        existing.cluster=cluster;
+        existing.marker.getElement()?.setAttribute("aria-label",label);
+        continue;
+      }
+      const marker=L.marker(center,{icon:icon(),keyboard:true,zIndexOffset:100}).addTo(map) as LeafletMarker;
+      const entry={marker,cluster};
+      marker.getElement()?.setAttribute("aria-label",label);
+      marker.on("click",()=>{
+        const bounds=L.latLngBounds(entry.cluster.bounds);
+        const nextZoom=Math.max(map.getZoom()+2,Math.min(16,map.getBoundsZoom(bounds,false,L.point(75,75))));
+        map.setView(bounds.getCenter(),Math.min(16,nextZoom),{animate:false});
+      });
+      clusterMarkersRef.current.set(cluster.key,entry);
+    }
     const assetsById = new Map(renderedAssets.map((item) => [item.id, item]));
     markersRef.current.forEach((marker, id) => {
       if (!assetsById.has(id)) {
@@ -1865,21 +1902,22 @@ export default function Home() {
     });
     const upsertMarker = (item: Billboard) => {
       let marker = markersRef.current.get(item.id);
+      const active = selected?.id === item.id || (inventoryScope && inventoryFocusedId===item.id);
+      const inPlan=shortlistSet.has(item.id);
+      const symbolHtml=markerHtml(item,active,(planningScope||inventoryScope)&&inPlan);
+      const createIcon=()=>{
+        const {hitWidth,hitHeight}=markerSize(item);
+        return L.divIcon({className:"asset-marker-wrap",html:symbolHtml,iconSize:[hitWidth,hitHeight],iconAnchor:[hitWidth/2,hitHeight/2]});
+      };
       if (!marker) {
-        const { hitWidth, hitHeight } = markerSize(item);
-        marker = L.marker([item.lat, item.lng], {
-          icon: L.divIcon({
-            className: "asset-marker-wrap",
-            html: markerHtml(item, selected?.id === item.id, planningScope && shortlist.includes(item.id)),
-            iconSize: [hitWidth, hitHeight],
-            iconAnchor: [hitWidth / 2, hitHeight / 2],
-          }),
-        }) as LeafletMarker;
+        marker=L.marker([item.lat,item.lng],{icon:createIcon()}) as LeafletMarker;
+        (marker as any)._spotlightSymbol=symbolHtml;
+        (marker as any)._spotlightPosition=`${item.lat},${item.lng}`;
         marker.on("click", (event: any) => {
           const current = markerInteractionsRef.current;
           const asset = current.visibleAssetsById.get(item.id) ?? item;
           if ((event.originalEvent as MouseEvent)?.shiftKey) {
-            const wasSelected = current.shortlist.includes(item.id);
+          const wasSelected = current.shortlistSet.has(item.id);
             current.toggleShortlist(item.id);
             current.setImportMessage(`${asset.street} ${wasSelected ? "removed from" : "added to"} ${current.inventoryScope ? "selection" : "plan"}`);
             if (current.inventoryScope && current.inventoryView === "map") current.setInventoryView("split");
@@ -1907,24 +1945,14 @@ export default function Home() {
         });
         markersRef.current.set(item.id, marker);
       }
-      const active = selected?.id === item.id || (inventoryScope && inventoryFocusedId===item.id);
-      const { hitWidth, hitHeight } = markerSize(item);
       const markerAny = marker as any;
       const positionKey = `${item.lat},${item.lng}`;
       if (markerAny._spotlightPosition !== positionKey) {
         marker.setLatLng([item.lat, item.lng]);
         markerAny._spotlightPosition = positionKey;
       }
-      const symbolHtml=markerHtml(item,active,(planningScope||inventoryScope) && shortlist.includes(item.id));
       // Keep the DOM node and animation stable when unrelated filters/state render.
-      if ((marker as any)._spotlightSymbol !== symbolHtml) marker.setIcon(
-        L.divIcon({
-          className: "asset-marker-wrap",
-          html: symbolHtml,
-          iconSize: [hitWidth, hitHeight],
-          iconAnchor: [hitWidth / 2, hitHeight / 2],
-        }),
-      );
+      if (markerAny._spotlightSymbol !== symbolHtml) marker.setIcon(createIcon());
       (marker as any)._spotlightSymbol=symbolHtml;
       // Do not tear down and recreate popup elements on unrelated map renders.
       if (!planningScope && !inventoryScope && !marker.getPopup()) {
@@ -1948,12 +1976,12 @@ export default function Home() {
         }
       }
       if (!mapRef.current!.hasLayer(marker)) marker.addTo(mapRef.current!);
-      const zIndex = active ? 2000 : planningScope && shortlist.includes(item.id) ? 1000 : 0;
+      const zIndex = active ? 2000 : planningScope && inPlan ? 1000 : 0;
       if (markerAny._spotlightZIndex !== zIndex) {
         marker.setZIndexOffset(zIndex);
         markerAny._spotlightZIndex = zIndex;
       }
-      const ariaLabel = `${item.street}, ${mediaTypeLabel(item.mediaType)}, ${item.faces} faces, ${markerState(item)}${active?", selected":""}${planningScope && shortlist.includes(item.id) ? ", in this plan" : ""}`;
+      const ariaLabel = `${item.street}, ${mediaTypeLabel(item.mediaType)}, ${item.faces} faces, ${markerState(item)}${active?", selected":""}${planningScope && inPlan ? ", in this plan" : ""}`;
       const element = marker.getElement();
       if (element && markerAny._spotlightAriaLabel !== ariaLabel) {
         element.setAttribute("aria-label", ariaLabel);
@@ -1974,7 +2002,7 @@ export default function Home() {
     };
     frame = requestAnimationFrame(renderBatch);
     return () => cancelAnimationFrame(frame);
-  }, [visibleAssets, selected?.id, mapReady, mapViewportRevision, editingPosition, shortlist, planningScope,inventoryScope,inventoryFocusedId,inventoryView]);
+  }, [visibleAssets, selected?.id, mapReady, mapViewportRevision, editingPosition, shortlistSet, planningScope,inventoryScope,inventoryFocusedId,inventoryView,mapTab]);
 
   useEffect(() => {
     if (!boxSelectMode || !mapRef.current || !mapReady) return;
@@ -2059,9 +2087,9 @@ export default function Home() {
   }, [placingAsset]);
 
   useEffect(() => {
-    if (activeTab !== "planner" || !mapReady || !visibleAssets.length) return;
-    fitMapToBillboardExtent(visibleAssets, true);
-  }, [activeTab, mapReady, visibleAssets, sidebarOpen]);
+    if (!mapTab || (inventoryScope&&inventoryView==="table") || !mapReady || !visibleAssets.length) return;
+    fitMapToBillboardExtent(visibleAssets);
+  }, [mapTab, mapReady, visibleAssets, sidebarOpen, inventoryScope,inventoryView]);
 
   useEffect(() => {
     const timer = setTimeout(() => mapRef.current?.invalidateSize(), 260);
@@ -2313,24 +2341,29 @@ export default function Home() {
     return () => media.removeEventListener("change", applyMobileMapLayout);
   }, [isSharedView]);
 
-  const largeFormatFaces = filtered
-    .filter((item) => item.mediaType === "large-format")
-    .reduce((sum, item) => sum + item.faces, 0);
-  const digitalScreenFaces = filtered
-    .filter((item) => item.mediaType === "digital-screen")
-    .reduce((sum, item) => sum + item.faces, 0);
-  const fabricatedBannerFaces = filtered
-    .filter((item) => item.mediaType === "fabricated-banner")
-    .reduce((sum, item) => sum + item.faces, 0);
-  const filteredLampPosts = filtered
-    .filter((item) => item.mediaType === "lamp-post")
-    .reduce((sum, item) => sum + (Number(item.lampPosts) || Number(item.faces) || 1), 0);
-  const filteredTotalFaces = filtered.reduce((sum, item) => sum + item.faces, 0);
-  const flightedSchedules = flightSchedules.filter((item) => item.flight_status === "flighted");
-  const dueFlightSchedules = flightedSchedules.filter((item) => item.end_at && item.end_at <= Date.now());
-  const stagedSchedules = flightSchedules.filter((item) => item.stage && item.stage !== "flighted" && item.stage !== "removed");
+  const {largeFormatFaces,digitalScreenFaces,fabricatedBannerFaces,filteredLampPosts,filteredTotalFaces}=useMemo(()=>{
+    const totals={largeFormatFaces:0,digitalScreenFaces:0,fabricatedBannerFaces:0,filteredLampPosts:0,filteredTotalFaces:0};
+    if(!mapTab||inventoryScope)return totals;
+    for(const item of filtered){
+      const faces=Number(item.faces)||0;totals.filteredTotalFaces+=faces;
+      if(item.mediaType==="lamp-post")totals.filteredLampPosts+=Number(item.lampPosts)||faces||1;
+      if(item.mediaType==="large-format")totals.largeFormatFaces+=faces;
+      if(item.mediaType==="digital-screen")totals.digitalScreenFaces+=faces;
+      if(item.mediaType==="fabricated-banner")totals.fabricatedBannerFaces+=faces;
+    }
+    return totals;
+  },[filtered,mapTab,inventoryScope]);
+  const {flightedSchedules,dueFlightSchedules,stagedSchedules}=useMemo(()=>{
+    const schedules=showFlighting?flightSchedules:[];
+    const flightedSchedules=schedules.filter(item=>item.flight_status==="flighted");
+    return {flightedSchedules,dueFlightSchedules:flightedSchedules.filter(item=>item.end_at&&item.end_at<=Date.now()),
+      stagedSchedules:schedules.filter(item=>item.stage&&item.stage!=="flighted"&&item.stage!=="removed")};
+  },[flightSchedules,showFlighting]);
+  const deferredFlightSearch=useDeferredValue(flightSearch);
+  const deferredTrackerFilters=useDeferredValue(trackerFilters);
   const filteredFlightAssets = useMemo(() => {
-    const term = flightSearch.trim().toLowerCase();
+    if(!showFlighting)return [];
+    const term = deferredFlightSearch.trim().toLowerCase();
     return billboards.filter((asset) => {
       const deliveredStatus = trackerValue(asset, "deliveredToDestination", "PENDING").trim().toUpperCase();
       if (deliveredStatus !== "RECEIVED") return false;
@@ -2358,22 +2391,22 @@ export default function Home() {
           .join(" ")
           .toLowerCase()
           .includes(term);
-      const endDate = shortDate(schedule?.end_at).toLowerCase();
       const matchesColumnFilters =
         (!flightColumnFilters.billboard || [asset.street, asset.district, asset.vendor, asset.owner].join(" ").toLowerCase().includes(flightColumnFilters.billboard.toLowerCase())) &&
         (!flightColumnFilters.type || mediaTypeLabel(asset.mediaType).toLowerCase().includes(flightColumnFilters.type.toLowerCase())) &&
         (!flightColumnFilters.location || [asset.from, asset.to, asset.lat, asset.lng].join(" ").toLowerCase().includes(flightColumnFilters.location.toLowerCase())) &&
         (!flightColumnFilters.stage || stage.toLowerCase().includes(flightColumnFilters.stage.toLowerCase())) &&
         (!flightColumnFilters.status || status.toLowerCase().includes(flightColumnFilters.status.toLowerCase())) &&
-        (!flightColumnFilters.endDate || endDate.includes(flightColumnFilters.endDate.toLowerCase()));
+        (!flightColumnFilters.endDate || shortDate(schedule?.end_at).toLowerCase().includes(flightColumnFilters.endDate.toLowerCase()));
       return matchesStatus && matchesSearch && matchesColumnFilters;
     });
-  }, [billboards, flightByAssetId, flightSearch, flightStatusFilter, flightColumnFilters]);
+  }, [billboards, flightByAssetId, deferredFlightSearch, flightStatusFilter, flightColumnFilters,showFlighting]);
   const readyForFlightAssets = useMemo(
-    () => visibleAssets.filter((asset) => trackerValue(asset, "deliveredToDestination", "PENDING").trim().toUpperCase() === "RECEIVED"),
-    [visibleAssets],
+    () => showFlighting?visibleAssets.filter((asset) => trackerValue(asset, "deliveredToDestination", "PENDING").trim().toUpperCase() === "RECEIVED"):[],
+    [visibleAssets,showFlighting],
   );
   const trackerRows = useMemo(() => {
+    if(!showTracker)return [];
     return billboards.map((asset) => {
       const schedule = flightByAssetId.get(asset.id);
       const total =
@@ -2391,12 +2424,13 @@ export default function Home() {
         remaining: remainingDaysNumber(schedule?.end_at),
       };
     });
-  }, [billboards, flightByAssetId]);
+  }, [billboards, flightByAssetId,showTracker]);
   const trackerFilterOptions = useMemo(() => ({
     types: Array.from(new Set(trackerRows.map((row) => mediaTypeLabel(row.asset.mediaType)))).sort(),
     vendors: Array.from(new Set(trackerRows.map((row) => row.vendor))).sort(),
   }), [trackerRows]);
   const filteredTrackerRows = useMemo(() => {
+    const trackerFilters=deferredTrackerFilters;
     const term = trackerFilters.search.trim().toLowerCase();
     const withinRange = (value: number | null, min: string, max: string) => {
       if (value === null || Number.isNaN(value)) return !min && !max;
@@ -2427,13 +2461,16 @@ export default function Home() {
         withinRange(row.total, trackerFilters.totalMin, trackerFilters.totalMax)))
       );
     });
-  }, [trackerRows, trackerFilters,activeTab]);
+  }, [trackerRows, deferredTrackerFilters,activeTab]);
   const trackerSummary = useMemo(() => ({
     totalRows: filteredTrackerRows.length,
     flighted: filteredTrackerRows.filter((row) => row.flightStatus === "flighted").length,
     due: filteredTrackerRows.filter((row) => row.remaining !== null && row.remaining <= 0).length,
     totalCost: filteredTrackerRows.reduce((sum, row) => sum + row.total, 0),
   }), [filteredTrackerRows]);
+  const mapResultPage=useWorkspacePage(filtered,JSON.stringify([currentProjectId,mapPurpose,query,district,availability,boardTypeFilter,facesFilter,mapFlightFilter,allProjectsProjectFilter]),50);
+  const flightResultPage=useWorkspacePage(filteredFlightAssets,JSON.stringify([currentProjectId,deferredFlightSearch,flightStatusFilter,flightColumnFilters]),40);
+  const trackerResultPage=useWorkspacePage(filteredTrackerRows,JSON.stringify([currentProjectId,activeTab,deferredTrackerFilters]),40);
 
   function toggleShortlist(id: number) {
     if (!shortlist.includes(id)) {
@@ -2678,6 +2715,11 @@ export default function Home() {
 
   async function logout() {
     await fetch("/api/app?action=logout", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    loadedProjectRef.current=null;
+    setBillboards([]);
+    setProjects([]);
+    setProjectsLoaded(false);
+    setUsers([]);
     setUser(null);
   }
 
@@ -2763,7 +2805,7 @@ export default function Home() {
     if (!currentPlanId && result.id) setCurrentPlanId(result.id);
     setPlanTarget(String(result.projectId));
     setPlanProjectName("");
-    const refreshResponse = await fetch("/api/app?action=planner-workspace");
+    const refreshResponse = await fetch("/api/app?action=planner-workspace&compact=1");
     if (!refreshResponse.ok) {
       setPlanSaveMessage("Plan saved. Reopen the project to refresh the saved-plan list.");
       return;
@@ -3434,7 +3476,7 @@ export default function Home() {
           onAssign={openCentralAssignment}
           onRemove={openProjectRemoval}
           onFit={()=>fitMapToBillboardExtent(visibleAssets,true)}/></Deferred>}
-        <aside className={sidebarOpen ? "sidebar" : "sidebar sidebar--closed"}>
+        {mapTab&&!inventoryScope&&<aside className={sidebarOpen ? "sidebar" : "sidebar sidebar--closed"}>
           <div className="sidebar-inner">
             <section className="sidebar-head">
               <div>
@@ -3579,7 +3621,7 @@ export default function Home() {
                   <button onClick={resetFilters}>Clear filters</button>
                 </div>
               )}
-              {filtered.map((item) => (
+              {mapResultPage.rows.map((item) => (
                 <div
                   key={item.id}
                   data-in-plan={planningScope && shortlist.includes(item.id) ? "true" : undefined}
@@ -3631,6 +3673,7 @@ export default function Home() {
                   )}
                 </div>
               ))}
+              <WorkspacePagination label="Map results pages" range={mapResultPage}/>
             </section>
           </div>
           <button
@@ -3640,7 +3683,7 @@ export default function Home() {
           >
             <PanelLeftClose size={18} />
           </button>
-        </aside>
+        </aside>}
 
         <section className="map-area">
           <div ref={mapNode} className="map" />
@@ -4611,7 +4654,7 @@ export default function Home() {
                   <span><small>Auto</small></span>
                   <button onClick={() => setFlightColumnFilters({ billboard: "", type: "", location: "", stage: "", status: "", endDate: "" })}>Clear</button>
                 </div>
-                {filteredFlightAssets.map((asset) => {
+                {flightResultPage.rows.map((asset) => {
                   const schedule = flightByAssetId.get(asset.id);
                   return (
                     <div className="billboard-flight-row" key={asset.id} role="button" tabIndex={0} onClick={() => openFlightAsset(asset)} onKeyDown={(event) => {
@@ -4630,6 +4673,7 @@ export default function Home() {
                 })}
                 {!filteredFlightAssets.length && <div className="empty-state">No billboard is ready for flighting. Set Delivered to RECEIVED in Execution & Cost Tracker first.</div>}
               </div>
+              <WorkspacePagination label="Flighting results pages" range={flightResultPage}/>
             </section>
 
             <section className="flighting-card tracker-table-card">
@@ -4655,7 +4699,7 @@ export default function Home() {
                   <span>Transport</span>
                   <span>Total</span>
                 </div>
-                {filteredFlightAssets.map((asset) => {
+                {flightResultPage.rows.map((asset) => {
                   const total =
                     Number(asset.rentalPrice || 0) +
                     Number(asset.printingPrice || 0) +
@@ -4763,7 +4807,7 @@ export default function Home() {
                 <div className="tracker-row tracker-row--head">
                   <span>Asset</span><span>Vendor</span>{activeTab==="tracker"?<><span>Artwork delivery</span><span>Approval</span><span>To vendor</span><span>Printing</span><span>Delivered</span><span>Flight status</span><span>Expiry date</span><span>Remaining days</span><span>Action</span></>:<><span>Rental</span><span>Printing cost</span><span>Flighting cost</span><span>Total incl. stored transport</span></>}
                 </div>
-                {filteredTrackerRows.map(({ asset, schedule, total, vendor }) => (
+                {trackerResultPage.rows.map(({ asset, schedule, total, vendor }) => (
                   <div className="tracker-row" key={`tracker-${asset.id}`}>
                     <span><strong>{asset.street}</strong><small>{asset.district} · {mediaTypeLabel(asset.mediaType)}</small></span>
                     <span>{vendor}</span>
@@ -4786,6 +4830,7 @@ export default function Home() {
                 ))}
                 {!filteredTrackerRows.length && <div className="empty-state">No tracker rows match the current filters.</div>}
               </div>
+              <WorkspacePagination label="Tracker results pages" range={trackerResultPage}/>
             </section>
           </section>
         </div>
@@ -4858,7 +4903,7 @@ export default function Home() {
                   <strong>{imageLibraryRouteGroups.length} route{imageLibraryRouteGroups.length===1?'':'s'} · {imageLibraryRouteGroups.reduce((sum,route)=>sum+route.photos.length,0)} distinct image{imageLibraryRouteGroups.reduce((sum,route)=>sum+route.photos.length,0)===1?'':'s'}</strong>
                 </div>
                 <div className="image-library-route-list">
-                  {imageLibraryRouteGroups.map(route=>(
+                  {libraryRoutePage.rows.map(route=>(
                     <article className="image-library-route-row" key={route.key}>
                       <button className="image-library-route-photo" type="button" onClick={()=>{setViewingPhoto(route.photo.image);setPhotoViewerOpen(true);}} aria-label={`Preview shared photo for ${route.label}`}>
                         <img decoding="async" src={route.photo.image} alt={`${route.label} lamp-post route`} loading="lazy" onError={markImageFailed}/>
@@ -4882,20 +4927,21 @@ export default function Home() {
                     </article>
                   ))}
                 </div>
+                <WorkspacePagination label="Lamp-post photo route pages" range={libraryRoutePage}/>
               </section>
             )}
             <div className="image-library-groups">
-              {imageLibraryGroups.map((group) => (
-                <section className="image-library-area" key={group.area}>
+              {visibleLibraryGroups.map(([area,items]) => (
+                <section className="image-library-area" key={area}>
                   <div className="image-library-area-head">
                     <div>
                       <span className="eyebrow">Area</span>
-                      <h3>{group.area}</h3>
+                      <h3>{area}</h3>
                     </div>
-                    <strong>{group.items.length} image{group.items.length === 1 ? "" : "s"}</strong>
+                    <strong>{items.length} shown</strong>
                   </div>
                   <div className="image-library-grid">
-                    {group.items.map((item) => (
+                    {items.map((item) => (
                       <article className="image-library-card" key={item.id}>
                         <button className="image-library-thumb" onClick={() => { setViewingPhoto(item.image); setPhotoViewerOpen(true); }}>
                           <img decoding="async" src={item.image} alt={item.title} loading="lazy" onError={markImageFailed} />
@@ -4924,6 +4970,7 @@ export default function Home() {
                 </section>
               ))}
             </div>
+            <WorkspacePagination label="Other image pages" range={libraryPhotoPage}/>
           </section>
         </div>
       )}

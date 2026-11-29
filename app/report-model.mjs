@@ -13,7 +13,7 @@ export function reportAsset(b,schedule,booking={},projectId,now=Date.now()){
  const type=reportType(b.mediaType),route=type==='Lampposts'?lamppostRoute({...b,mediaType:'lamp-post'}):null;
  return {inventoryDbId:b.inventoryDbId,id:b.id,name:attr(b,'SPECIFIC LOCATION')||clean(b.street)||clean(b.owner)||`Asset ${b.id}`,
  type,mediaType:b.mediaType,routeKey:route?.key||'',routeName:route?.label||'',routeRecorded:route?.recorded??false,
- street:clean(b.street),from:clean(b.from),to:clean(b.to),photoSharedRoad:clean(b.photoSharedRoad),photoSharedAt:Number(b.photoSharedAt)||0,roadName:clean(b.roadName),roadStretch:b.roadStretch||null,sourceAttributes:b.sourceAttributes||{},
+ photoSharedAt:Number(b.photoSharedAt)||0,
  vendor:clean(b.owner)||attr(b,'VENDOR')||'Not recorded',district:location.district||clean(b.district)||attr(b,'DISTRICT')||'Not recorded',
  village:location.village||clean(b.village)||attr(b,'VILLAGE','SHEHIA')||'Not recorded',road:attr(b,'ROAD (From - To)','ROAD','STREET')||clean(b.from)||'Not recorded',
  landmark:attr(b,'CLOSEST LANDMARK','LANDMARK'),visibility:attr(b,'VISIBILITY'),registration:clean(b.registrationNumber)||attr(b,'REGISTRATION NUMBER'),

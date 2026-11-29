@@ -1,0 +1,4 @@
+.workspace-pagination{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:10px 12px;color:var(--muted,#52655c);font-size:13px}
+.workspace-pagination>span:first-child{margin-right:auto}
+.workspace-pagination button{min-height:32px;padding:4px 10px;border:1px solid var(--line,#d5e0dc);background:var(--panel,#fff);color:var(--ink,#20342b)}
+.workspace-pagination button:disabled{opacity:.5;cursor:default}

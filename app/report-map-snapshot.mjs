@@ -1,18 +1,16 @@
 import {reportGps} from './report-model.mjs';
 
-const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-
 async function settleTiles(layer,container){
  return new Promise((resolve,reject)=>{
-  let done=false;
-  const finish=(error)=>{if(done)return;done=true;clearTimeout(timer);layer.off('load',loaded);error?reject(error):resolve();};
-  const loaded=()=>setTimeout(()=>finish(),120);
+  let done=false,frame=0;
+  const finish=(error)=>{if(done)return;done=true;clearTimeout(timer);cancelAnimationFrame(frame);layer.off('load',loaded);error?reject(error):resolve();};
+  const loaded=()=>{cancelAnimationFrame(frame);frame=requestAnimationFrame(()=>finish());};
   const timer=setTimeout(()=>{
    const visible=[...container.querySelectorAll('img.leaflet-tile')].filter(tile=>{const box=tile.getBoundingClientRect(),host=container.getBoundingClientRect();return box.right>host.left&&box.left<host.right&&box.bottom>host.top&&box.top<host.bottom;});
    visible.length&&visible.every(tile=>tile.complete&&tile.naturalWidth)?finish():finish(new Error('Map tiles did not finish loading. Check the connection and retry.'));
   },10000);
   layer.once('load',loaded);
-  setTimeout(()=>{if(!layer.isLoading?.())loaded();},500);
+  if(!layer.isLoading())loaded();
  });
 }
 
@@ -60,8 +58,8 @@ export async function captureReportMaps(assets,onProgress=()=>{}){
   const tiles=L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{crossOrigin:'anonymous',maxZoom:19,updateWhenIdle:true});tiles.addTo(map);
   for(let i=0;i<points.length;i++){
    const b=points[i];onProgress(`Capturing individual map ${i+1} / ${points.length}: ${b.name}`);
-   const ready=settleTiles(tiles,host);map.setView([Number(b.lat),Number(b.lng)],16,{animate:false});map.invalidateSize({pan:false,animate:false});
-   await ready;await wait(120);images[b.inventoryDbId]=snapshot(L,map,host,b);
+   map.setView([Number(b.lat),Number(b.lng)],16,{animate:false});map.invalidateSize({pan:false,animate:false});
+   await settleTiles(tiles,host);images[b.inventoryDbId]=snapshot(L,map,host,b);
   }
   return images;
  }finally{map?.remove();host.remove();}
@@ -78,10 +76,9 @@ export async function captureReportRouteMaps(routes,onProgress=()=>{}){
   const tiles=L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{crossOrigin:'anonymous',maxZoom:19,updateWhenIdle:true});tiles.addTo(map);
   for(let i=0;i<groups.length;i++){
    const route=groups[i],points=route.assets.filter(reportGps);onProgress(`Capturing route map ${i+1} / ${groups.length}: ${route.name}`);
-   const ready=settleTiles(tiles,host);
    if(points.length===1)map.setView([Number(points[0].lat),Number(points[0].lng)],17,{animate:false});
    else map.fitBounds(L.latLngBounds(points.map(b=>[Number(b.lat),Number(b.lng)])),{padding:[28,28],maxZoom:17,animate:false});
-   map.invalidateSize({pan:false,animate:false});await ready;await wait(120);images[route.key]=routeSnapshot(map,host,route);
+   map.invalidateSize({pan:false,animate:false});await settleTiles(tiles,host);images[route.key]=routeSnapshot(map,host,route);
   }
   return images;
  }finally{map?.remove();host.remove();}

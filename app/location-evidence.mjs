@@ -37,6 +37,30 @@ export const setupLocationEvidence=databaseInitialization(async db=>{
   await db.prepare('CREATE INDEX IF NOT EXISTS idx_location_evidence_coordinates ON planning_location_evidence(lat,lng,updated_at)').run();
   await setupLocationQueue(db);
 });
+/** Inventory filters only need administrative geography, not the full planning evidence. */
+export async function readInventoryGeography(db,user,projectId=null){
+ const radius=1000;
+ await setupLocationEvidence(db);
+ const coordinates=await planningCoordinates(db,user,null,projectId);
+ if(!coordinates.length)return {evidence:{}};
+ const allowed=new Map(coordinates.map(board=>[board.id,board]));
+ const {results}=await db.prepare(`SELECT inventory_id,lat,lng,
+  json_extract(data,'$.fetchedAt') fetched_at,
+  json_extract(data,'$.coverageStatus') coverage_status,
+  json_extract(data,'$.demographics.areas') areas,
+  CASE WHEN json_type(data,'$.demographics') IS NULL THEN json_extract(data,'$.facts.reverse') END reverse
+  FROM planning_location_evidence
+  WHERE radius=? AND updated_at>=? AND inventory_id IN (SELECT value FROM json_each(?))`)
+  .bind(radius,Date.now()-7*86400000,JSON.stringify([...allowed.keys()])).all();
+ const evidence={};
+ for(const row of results){
+  const board=allowed.get(row.inventory_id);
+  if(!board||Number(board.lat)!==row.lat||Number(board.lng)!==row.lng)continue;
+  const areas=row.areas?JSON.parse(row.areas):demographicAreas(row.reverse?JSON.parse(row.reverse):{}).areas;
+  evidence[row.inventory_id]={lat:row.lat,lng:row.lng,fetchedAt:row.fetched_at,coverageStatus:row.coverage_status,demographics:{areas}};
+ }
+ return {evidence};
+}
 /** @param {number|null} [detailId] */
 export async function readLocationEvidence(db,user,radius,keyConfigured,detailId=null) {
   if(!mayPlan(user))throw Object.assign(new Error('Forbidden'),{status:403});

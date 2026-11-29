@@ -2,21 +2,30 @@ import {campaignAccess,setupCampaignTools} from './campaign-store.mjs';
 import {assetBookings} from './asset-booking.mjs';
 import {reportAsset,reportSettings} from './report-model.mjs';
 import {validCoordinates} from './operations-rules.mjs';
+import {compactInventoryData} from './inventory-images.mjs';
+import {projectInventoryIds} from './project-inventory.mjs';
 const fail=(message,status=400)=>{throw Object.assign(new Error(message),{status});};
 export async function setupReports(db){await setupCampaignTools(db);await db.batch([
  db.prepare('CREATE TABLE IF NOT EXISTS report_settings(project_id INTEGER NOT NULL,scope TEXT NOT NULL,settings TEXT NOT NULL,version INTEGER NOT NULL,updated_by INTEGER NOT NULL,updated_at INTEGER NOT NULL,PRIMARY KEY(project_id,scope))'),
  db.prepare('CREATE TABLE IF NOT EXISTS report_map_links(token TEXT PRIMARY KEY,project_id INTEGER NOT NULL,scope TEXT NOT NULL,created_by INTEGER NOT NULL,created_at INTEGER NOT NULL,UNIQUE(project_id,scope))'),
  db.prepare('CREATE TABLE IF NOT EXISTS report_share_variants(token TEXT PRIMARY KEY,project_id INTEGER NOT NULL,scope TEXT NOT NULL,excluded_assets TEXT NOT NULL,created_by INTEGER NOT NULL,created_at INTEGER NOT NULL)')]);}
-async function scopeData(db,projectId,scope=''){
- const project=await db.prepare('SELECT id,name,project_type,share_protected,share_code FROM projects WHERE id=?').bind(projectId).first();if(!project)fail('Project no longer exists.',404);
- const campaign=scope?await db.prepare('SELECT * FROM project_campaigns WHERE project_id=? AND id=?').bind(projectId,scope).first():null;if(scope&&!campaign)fail('Campaign no longer exists.',404);
+async function scopeData(db,projectId,scope='',photoUserId=null){
+ const [project,campaign]=await Promise.all([
+  db.prepare('SELECT id,name,project_type,share_protected,share_code FROM projects WHERE id=?').bind(projectId).first(),
+  scope?db.prepare('SELECT * FROM project_campaigns WHERE project_id=? AND id=?').bind(projectId,scope).first():null,
+ ]);
+ if(!project)fail('Project no longer exists.',404);if(scope&&!campaign)fail('Campaign no longer exists.',404);
  const ids=campaign?new Set(JSON.parse(campaign.asset_ids)):null;
- const records=await db.prepare("SELECT id,data FROM inventory i WHERE COALESCE(json_extract(data,'$.projectId'),1)=? OR EXISTS(SELECT 1 FROM inventory_projects WHERE inventory_id=i.id AND project_id=?) ORDER BY i.id").bind(projectId,projectId).all();
+ const records=await db.prepare(`SELECT i.id,${photoUserId===null?'i.data':compactInventoryData(photoUserId)} AS data
+  FROM inventory i WHERE i.id IN (${projectInventoryIds})
+  ${ids?'AND i.id IN (SELECT value FROM json_each(?))':''} ORDER BY i.id`)
+  .bind(projectId,projectId,...(ids?[JSON.stringify([...ids])]:[])).all();
  return {project,campaign,assets:records.results.filter(r=>!ids||ids.has(r.id)).map(r=>({...JSON.parse(r.data),inventoryDbId:r.id})).filter(asset=>validCoordinates(asset.lat,asset.lng))};
 }
-export async function reportWorkspace(db,user,projectId,scope=''){
- await campaignAccess(db,user,projectId);const {project,campaign,assets}=await scopeData(db,projectId,scope);
- const [schedules,bookings,settings,campaigns,link,variant]=await Promise.all([
+export async function reportWorkspace(db,user,projectId,scope='',compact=false){
+ await campaignAccess(db,user,projectId);
+ const [{project,campaign,assets},schedules,bookings,settings,campaigns,link,variant]=await Promise.all([
+ scopeData(db,projectId,scope,compact?user.id:null),
  db.prepare('SELECT asset_id,stage,flight_status,start_at,end_at FROM flight_schedules WHERE project_id=?').bind(projectId).all(),assetBookings(db,Date.now(),projectId),
  db.prepare('SELECT settings,version FROM report_settings WHERE project_id=? AND scope=?').bind(projectId,scope).first(),
  db.prepare('SELECT id,name,starts_on,ends_on FROM project_campaigns WHERE project_id=? ORDER BY name').bind(projectId).all(),

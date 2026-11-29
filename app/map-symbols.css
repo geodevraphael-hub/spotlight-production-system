@@ -36,3 +36,5 @@
 .map-symbol-guide .guide-deflighted {background:white;border:2px solid #61717b;}
 .map-symbol-guide .guide-expired {background:#b47710;border-radius:1px;transform:rotate(45deg);}
 @media(prefers-reduced-motion:reduce){.asset-marker-wrap .asset-marker,.asset-marker-wrap .asset-marker .asset-status-dot{animation:none;transition:none;}}
+.asset-map-cluster{display:grid;place-items:center;border:2px solid #fff;border-radius:50%;background:#17654f;box-shadow:0 0 0 1px #17654f;color:#fff;font:600 12px/1 'Calibri Light',Calibri,sans-serif}
+.asset-map-cluster:focus-visible{outline:3px solid #163928;outline-offset:3px}
