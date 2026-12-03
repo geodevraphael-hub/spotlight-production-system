@@ -1,0 +1,41 @@
+import {inventoryMemberships,projectInventoryIds} from './project-inventory.mjs';
+
+const flightMembership=`(COALESCE(json_extract(i.data,'$.projectId'),1)=f.project_id
+ OR EXISTS(SELECT 1 FROM inventory_projects ip WHERE ip.inventory_id=i.id AND ip.project_id=f.project_id))`;
+/** Other accounts' project names and dates are not needed to flag an occupied site. */
+export async function otherActiveFlights(db,projectId,now=Date.now(),ids=null){
+ const scope=ids===null?projectInventoryIds:'SELECT value FROM json_each(?)';
+ const rows=await db.prepare(`SELECT i.id FROM inventory i WHERE i.id IN (${scope}) AND EXISTS(
+  SELECT 1 FROM flight_schedules f WHERE f.project_id<>? AND f.asset_id=CAST(json_extract(i.data,'$.id') AS INTEGER)
+  AND ${flightMembership} AND f.flight_status IN ('flighted','expired') AND (f.start_at IS NULL OR f.start_at<=?))`)
+  .bind(...(ids===null?[projectId,projectId]:[JSON.stringify(ids)]),projectId,now).all();
+ return new Set(rows.results.map(row=>row.id));
+}
+
+/** Only authorized project names and history are disclosed, even for shared billboards. */
+export async function billboardFlightHistory(db,user,inventoryId,projectId){
+ if(!['admin','creator','planner','viewer'].includes(user.role))return null;
+ const access=`(?='admin' OR p.created_by=? OR EXISTS(SELECT 1 FROM project_users pu WHERE pu.user_id=? AND pu.project_id=p.id))`;
+ const allowed=await db.prepare(`SELECT i.id,CAST(json_extract(i.data,'$.id') AS INTEGER) assetId FROM inventory i
+ WHERE i.id=? AND (?=0 OR i.id IN (${projectInventoryIds})) AND EXISTS(
+ SELECT 1 FROM projects p WHERE (?=0 OR p.id=?) AND ${access} AND
+  (COALESCE(json_extract(i.data,'$.projectId'),1)=p.id OR EXISTS(SELECT 1 FROM inventory_projects ip WHERE ip.inventory_id=i.id AND ip.project_id=p.id)))`)
+ .bind(inventoryId,projectId,projectId,projectId,projectId,projectId,user.role,user.id,user.id).first();
+ if(!allowed)return null;
+ const args=[inventoryId,user.role,user.id,user.id,allowed.assetId];
+ const members=`WITH permitted AS (SELECT p.id,p.name FROM projects p JOIN (${inventoryMemberships}) ip ON p.id=ip.project_id WHERE ip.inventory_id=? AND ${access})`;
+ const [schedules,changes,external]=await Promise.all([
+  db.prepare(`${members} SELECT p.name AS project,f.flight_status status,f.start_at startAt,f.end_at endAt FROM flight_schedules f JOIN permitted p ON p.id=f.project_id WHERE f.asset_id=? ORDER BY f.updated_at DESC`).bind(...args).all(),
+  db.prepare(`${members} SELECT p.name AS project,a.created_at recordedAt,
+   json_extract(a.detail,'$.before.status') previousStatus,json_extract(a.detail,'$.after.status') status,
+   COALESCE(json_extract(a.detail,'$.after.startAt'),json_extract(a.detail,'$.before.startAt')) startAt,
+   COALESCE(json_extract(a.detail,'$.after.endAt'),json_extract(a.detail,'$.before.endAt')) endAt
+  FROM asset_activity a JOIN permitted p ON p.id=a.project_id WHERE a.asset_id=? AND json_valid(a.detail)
+   AND json_extract(a.detail,'$.entity')='flight_schedules'
+   AND json_extract(a.detail,'$.before.status') IS NOT json_extract(a.detail,'$.after.status')
+   AND (json_extract(a.detail,'$.after.status') IN ('flighted','expired','deflighted') OR json_extract(a.detail,'$.before.status') IN ('flighted','expired'))
+   ORDER BY a.created_at DESC,a.id DESC LIMIT 50`).bind(...args).all(),
+  otherActiveFlights(db,projectId,Date.now(),[inventoryId]),
+ ]);
+ return {schedules:schedules.results,changes:changes.results,activeElsewhere:projectId>0&&external.has(inventoryId)};
+}

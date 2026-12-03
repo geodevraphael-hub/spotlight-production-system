@@ -4,7 +4,7 @@ import { currentUser } from '../app/route';
 import { auditedDatabase } from '../../activity-audit.mjs';
 import { money,validCoordinates } from '../../operations-rules.mjs';
 import { historyFilter, historySource, historyWorkbook } from '../../history-report.mjs';
-import { projectDashboard } from '../../dashboard-data.mjs';
+import { projectDashboard,portfolioDashboard } from '../../dashboard-data.mjs';
 
 async function access(user: any, projectId: number) {
   return projectId > 0 && Boolean(await env.DB.prepare(`SELECT id FROM projects WHERE id=? AND (?='admin' OR created_by=? OR EXISTS(SELECT 1 FROM project_users WHERE project_id=projects.id AND user_id=?))`).bind(projectId,user.role,user.id,user.id).first());
@@ -41,8 +41,8 @@ export async function GET(request: Request) {
     try{return Response.json(await projectInventorySummary(env.DB,projectId,Date.now(),url.searchParams.get('boardType')||'',Object.fromEntries(['vendor','region','district','local','village'].map(key=>[key,url.searchParams.get(key)||'']))),{headers:{...cors,'Cache-Control':'no-store'}});}catch{return reply({error:'Inventory summary could not be loaded. Please retry.'},500);}
   }
   if(section==='dashboard'){
-    if(!(await access(user,projectId))) return reply({error:'Select an accessible project'},403);
-    try{return new Response(JSON.stringify(await projectDashboard(env.DB,projectId)),{headers:{...cors,'Content-Type':'application/json','Cache-Control':'no-store'}});}
+    if(!['admin','creator','planner','viewer'].includes(user.role)||(projectId!==0&&!(await access(user,projectId)))) return reply({error:'Select an accessible project'},403);
+    try{return new Response(JSON.stringify(projectId?await projectDashboard(env.DB,projectId):await portfolioDashboard(env.DB,user)),{headers:{...cors,'Content-Type':'application/json','Cache-Control':'no-store'}});}
     catch{return reply({error:'Dashboard data could not be loaded. Please retry.'},500);}
   }
   const allNotifications=section==='notifications' && url.searchParams.get('scope')==='all';

@@ -6,7 +6,8 @@ import SearchSelect from './SearchSelect';
 
 import { lazy, Suspense, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from 'react';
-import WorkspaceDock from './WorkspaceDock';
+import WorkspaceDock, {type WorkspaceGroup,type WorkspaceItem} from './WorkspaceDock';
+import FieldMapArt from './FieldMapArt';
 import WorkspacePagination,{useWorkspacePage} from './WorkspacePagination';
 import type { DecisionSettings } from './PlanningDecision';
 import { defaultDecision, decisionSettings } from './planning-decision.mjs';
@@ -43,7 +44,12 @@ import {
   Plus,
   Search,
   SlidersHorizontal,
-  Sparkles,
+  CalendarDays,
+  LayoutDashboard,
+  ChartNoAxesCombined,
+  ReceiptText,
+  Settings2,
+  Workflow,
   Trash2,
   UserCog,
   X,
@@ -69,6 +75,7 @@ const RoadStretch = lazy(() => import('./RoadStretch'));
 const PoleAssignment = lazy(() => import('./PoleAssignment'));
 const SharedLamppostPhoto = lazy(() => import('./SharedLamppostPhoto'));
 const ImportReview = lazy(() => import('./ImportReview'));
+const FlightHistory = lazy(() => import('./FlightHistory'));
 const ReportBuilder = lazy(() => import('./ReportBuilder'));
 const PlanningBillboard = lazy(() => import('./PlanningBillboard'));
 const PlanningDecision = lazy(() => import('./PlanningDecision'));
@@ -105,6 +112,7 @@ type Billboard = {
   mediaGroup?: string;
   installations?: number | null;
   bookingStatus?: string;
+  activeFlightElsewhere?: boolean;
   reservedFaces?: number;
   bookingDate?: string;
   bookingActiveFlight?: boolean;
@@ -162,6 +170,8 @@ type Project = {
   project_type: string;
   share_token: string;
   created_by?: number;
+  starts_on?: string | null;
+  ends_on?: string | null;
   share_code?: string;
   share_protected?: number | boolean;
 };
@@ -783,8 +793,13 @@ export default function Home() {
   const [planningRevision, setPlanningRevision] = useState(0);
   const [planTarget, setPlanTarget] = useState("");
   const [planProjectName, setPlanProjectName] = useState("");
+  const [planProjectDates,setPlanProjectDates]=useState({starts_on:"",ends_on:""});
+  const [projectCreateState,setProjectCreateState]=useState({busy:false,error:""});
   const [selected, setSelected] = useState<Billboard | null>(null);
   const [query, setQuery] = useState("");
+  const deferredQuery = useDeferredValue(query);
+  const [libraryQuery,setLibraryQuery]=useState("");
+  const deferredLibraryQuery=useDeferredValue(libraryQuery);
   const [district, setDistrict] = useState("All areas");
   const [availability, setAvailability] = useState("All status");
   const [boardTypeFilter, setBoardTypeFilter] = useState("All types");
@@ -845,6 +860,7 @@ export default function Home() {
   const [flightStatusFilter, setFlightStatusFilter] = useState("all");
   const [flightColumnFilters, setFlightColumnFilters] = useState({ billboard: "", type: "", location: "", stage: "", status: "", endDate: "" });
   const [trackerSavingId, setTrackerSavingId] = useState<number | null>(null);
+  const [trackerSort,setTrackerSort]=useState("inventory");
   const [trackerFilters, setTrackerFilters] = useState({
     search: "",
     type: "All",
@@ -865,7 +881,12 @@ export default function Home() {
   const [facesFilter, setFacesFilter] = useState("All faces");
   const [csvImport, setCsvImport] = useState<{ headers: string[]; rows: string[][] } | null>(null);
   const [importReview,setImportReview] = useState<Billboard[]|null>(null);
-  useEffect(() => { setImportReview(null); }, [currentProjectId]);
+  const pendingProjectImport=useRef<{projectId:number;file:File}|null>(null);
+  useEffect(() => {
+    setImportReview(null);setCsvImport(null);
+    const pending=pendingProjectImport.current;
+    if(pending?.projectId===currentProjectId){pendingProjectImport.current=null;void importInventory(pending.file).catch(()=>setImportMessage("The project was created, but the file could not be read. Retry using Import."));}
+  }, [currentProjectId]);
   const [csvMap, setCsvMap] = useState<Record<string, string>>({});
   const [addOpen, setAddOpen] = useState(false);
   const [editingPosition, setEditingPosition] = useState(false);
@@ -1214,7 +1235,7 @@ export default function Home() {
 
   const {filtered,centralFilterBoards} = useMemo(() => {
     if(!mapTab&&!showFlighting)return {filtered:[] as Billboard[],centralFilterBoards:[] as Billboard[]};
-    const term = inventoryScope ? "" : query.trim().toLowerCase();
+    const term = deferredQuery.trim().toLowerCase();
     const allProjectsMode = planningScope || (user?.role === "admin" && currentProjectId === 0);
     const filterBoards = (boards:Billboard[]) => boards.filter((item) => {
       const matchesSearch =
@@ -1250,7 +1271,7 @@ export default function Home() {
       return (activeTab!=='planner'||!summaryAssetSet||summaryAssetSet.has(item.inventoryDbId??item.id)) && (!inventoryScope||!excludeFabricated||item.mediaType!=='fabricated-banner') && matchesSearch && matchesProject && matchesDistrict && matchesAvailability && matchesBoardType && matchesFaces && matchesFlightStatus && matchesLocation && matchesVendor && matchesPriority;
     });
     return {filtered:filterBoards(billboards),centralFilterBoards:centralScope?filterBoards(centralAllBoards):[]};
-  }, [mapTab,showFlighting,summaryAssetSet,excludeFabricated,centralAllBoards,billboards, query, user?.role, currentProjectId, planningScope,centralScope, allProjectsProjectFilter, district, availability, boardTypeFilter, facesFilter, mapFlightFilter,inventoryScope,inventoryEvidence,inventoryGeo,inventoryVendor,inventoryPriority]);
+  }, [mapTab,showFlighting,summaryAssetSet,excludeFabricated,centralAllBoards,billboards, deferredQuery, user?.role, currentProjectId, planningScope,centralScope, allProjectsProjectFilter, district, availability, boardTypeFilter, facesFilter, mapFlightFilter,inventoryScope,inventoryEvidence,inventoryGeo,inventoryVendor,inventoryPriority]);
 
   const visibleAssets = useMemo(
     () =>
@@ -1408,9 +1429,14 @@ export default function Home() {
       .map(([area, items]) => ({ area, items }))
       .sort((a, b) => a.area.localeCompare(b.area));
   }, [imageLibraryItems]);
-  const libraryPhotoRows=useMemo(()=>imageLibraryGroups.flatMap(group=>group.items.map(item=>({area:group.area,item}))),[imageLibraryGroups]);
-  const libraryPhotoPage=useWorkspacePage(libraryPhotoRows,String(currentProjectId),48);
-  const libraryRoutePage=useWorkspacePage(imageLibraryRouteGroups,String(currentProjectId),24);
+  const libraryTerms=useMemo(()=>deferredLibraryQuery.toLowerCase().trim().split(/\s+/).filter(Boolean),[deferredLibraryQuery]);
+  const libraryPhotoRows=useMemo(()=>imageLibraryGroups.flatMap(group=>group.items
+    .filter(item=>libraryTerms.every(term=>`${group.area} ${item.title} ${item.subtitle} ${item.source}`.toLowerCase().includes(term)))
+    .map(item=>({area:group.area,item}))),[imageLibraryGroups,libraryTerms]);
+  const libraryRoutes=useMemo(()=>imageLibraryRouteGroups.filter(route=>libraryTerms.every(term=>`${route.label} ${route.areas.join(" ")}`.toLowerCase().includes(term))),[imageLibraryRouteGroups,libraryTerms]);
+  const libraryPageKey=`${currentProjectId}:${deferredLibraryQuery}`;
+  const libraryPhotoPage=useWorkspacePage(libraryPhotoRows,libraryPageKey,48);
+  const libraryRoutePage=useWorkspacePage(libraryRoutes,libraryPageKey,24);
   const visibleLibraryGroups=Array.from(libraryPhotoPage.rows.reduce((groups,{area,item})=>{
     if(!groups.has(area))groups.set(area,[]);
     groups.get(area)!.push(item);
@@ -1620,13 +1646,18 @@ export default function Home() {
 
   async function saveFlightSchedule(assetIds: number[]) {
     if (!assetIds.length) return;
-    setFlightSaving(true);
     const now = Date.now();
     const effectiveFlightStatus = flightDraft.stage === "flighted"
       ? "flighted"
       : flightDraft.stage === "removed"
         ? "deflighted"
         : flightDraft.flightStatus;
+    if(effectiveFlightStatus==="flighted"){
+      const selectedIds=new Set(assetIds);
+      const occupied=billboards.filter(asset=>selectedIds.has(asset.id)&&asset.activeFlightElsewhere).length;
+      if(occupied&&!window.confirm(`${occupied} selected billboard${occupied===1?' is':'s are'} active on another project. Continue only if the placement is available for this flight.`))return;
+    }
+    setFlightSaving(true);
     const response = await fetch("/api/app?action=flight-schedule", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1846,11 +1877,8 @@ export default function Home() {
       setImportMessage("Please provide valid latitude and longitude values.");
       return;
     }
-    if (!await persistAsset(newAsset)) return;
-    setBillboards((current) => [...current, newAsset]);
-    setSelected(newAsset);
     setAddOpen(false);
-    focusItem(newAsset);
+    setImportReview([newAsset]);
   }
 
   useEffect(() => {
@@ -2470,7 +2498,13 @@ export default function Home() {
   }), [filteredTrackerRows]);
   const mapResultPage=useWorkspacePage(filtered,JSON.stringify([currentProjectId,mapPurpose,query,district,availability,boardTypeFilter,facesFilter,mapFlightFilter,allProjectsProjectFilter]),50);
   const flightResultPage=useWorkspacePage(filteredFlightAssets,JSON.stringify([currentProjectId,deferredFlightSearch,flightStatusFilter,flightColumnFilters]),40);
-  const trackerResultPage=useWorkspacePage(filteredTrackerRows,JSON.stringify([currentProjectId,activeTab,deferredTrackerFilters]),40);
+  const orderedTrackerRows=useMemo(()=>{
+    if(trackerSort==="inventory"||(activeTab!=="costs"&&trackerSort==="cost")||(activeTab==="costs"&&trackerSort==="expiry"))return filteredTrackerRows;
+    return [...filteredTrackerRows].sort((a,b)=>trackerSort==="cost"?b.total-a.total||a.asset.id-b.asset.id:
+      trackerSort==="expiry"?(a.expiryDate??Infinity)-(b.expiryDate??Infinity)||a.asset.id-b.asset.id:
+      a.asset.street.localeCompare(b.asset.street,undefined,{numeric:true})||a.asset.id-b.asset.id);
+  },[filteredTrackerRows,trackerSort,activeTab]);
+  const trackerResultPage=useWorkspacePage(orderedTrackerRows,JSON.stringify([currentProjectId,activeTab,deferredTrackerFilters,trackerSort]),40);
 
   function toggleShortlist(id: number) {
     if (!shortlist.includes(id)) {
@@ -2772,6 +2806,9 @@ export default function Home() {
       setPlanSaveMessage("Give this plan a name before saving.");
       return;
     }
+    if(planTarget==="new"&&(!planProjectDates.starts_on||!planProjectDates.ends_on||planProjectDates.starts_on>planProjectDates.ends_on)){
+      setPlanSaveError(true);setPlanSaveMessage("Enter a valid start and end date for the new project.");return;
+    }
     if (!shortlist.length || (!planTarget || (planTarget === "new" && !planProjectName.trim()))) {
       setPlanSaveError(true);
       setPlanSaveMessage(!shortlist.length ? "Select billboards for this plan first." : "Choose a destination project or enter a new project name.");
@@ -2794,6 +2831,7 @@ export default function Home() {
         id: currentPlanId,
         projectId: planTarget === "new" ? undefined : Number(planTarget),
         newProjectName: planTarget === "new" ? planProjectName.trim() : undefined,
+        ...(planTarget==="new"?planProjectDates:{}),
         name: planName,
         data: { shortlist, costs: Object.fromEntries(shortlist.map(id => [id, costs[id] ?? { rental: "", printing: "", transport: "", flighting: "" }])) ,decision},
         note: planNote,
@@ -2805,6 +2843,7 @@ export default function Home() {
     if (!currentPlanId && result.id) setCurrentPlanId(result.id);
     setPlanTarget(String(result.projectId));
     setPlanProjectName("");
+    setPlanProjectDates({starts_on:"",ends_on:""});
     const refreshResponse = await fetch("/api/app?action=planner-workspace&compact=1");
     if (!refreshResponse.ok) {
       setPlanSaveMessage("Plan saved. Reopen the project to refresh the saved-plan list.");
@@ -2861,24 +2900,31 @@ export default function Home() {
 
   async function createProject(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if(projectCreateState.busy)return;
     const values = Object.fromEntries(new FormData(event.currentTarget));
+    const {inventoryFile,...details}=values;
+    setProjectCreateState({busy:true,error:""});
+    try{
     const response = await fetch("/api/app?action=projects", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(values),
+      body: JSON.stringify(details),
     });
-    if (response.ok) {
-      const data = await response.json();
-      const refreshed = await fetch("/api/app?action=projects").then((value) => value.json());
-      setProjects(refreshed.projects ?? []);
+      const data=await response.json();
+      if(!response.ok)throw Error(data.error||"The project could not be created.");
+      if(inventoryFile instanceof File&&inventoryFile.size>0)pendingProjectImport.current={projectId:data.project.id,file:inventoryFile};
+      setProjects(previous=>[...previous,data.project]);
       setCurrentProjectId(data.project.id);
       setProjectOpen(false);
-    }
+      if(pendingProjectImport.current){setActiveTab("planner");setMapPurpose("inventory");setInventoryView("split");setPlanOpen(false);}
+      setProjectCreateState({busy:false,error:""});
+    }catch(e:any){setProjectCreateState({busy:false,error:e.message});}
   }
 
   async function assignSelectedToProject(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!currentProjectId || !shortlist.length) return;
+    const values=new FormData(event.currentTarget);
     setAssignProjectSaving(true);
     setImportMessage("");
     try {
@@ -2888,7 +2934,7 @@ export default function Home() {
         const createResponse = await fetch("/api/app?action=projects", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name: newProjectName, projectType: "Outdoor media" }),
+          body: JSON.stringify({ name: newProjectName, projectType: "Outdoor media",starts_on:values.get("starts_on"),ends_on:values.get("ends_on") }),
         });
         const created = await createResponse.json();
         if (!createResponse.ok) throw new Error(created.error ?? "Failed to create project");
@@ -2926,9 +2972,9 @@ export default function Home() {
 
   async function importInventory(file: File) {
     const text = await file.text();
-    let items: Billboard[] = [];
     if (file.name.toLowerCase().endsWith(".kml")) {
-      items = parseCompleteInventory(text);
+      const items=parseCompleteInventory(text);
+      if(items.length)setImportReview(items);else setImportMessage("This KML has no billboards to review.");
     } else {
       const parsedRows = parseCsvRows(text);
       const headers = parsedRows.shift() ?? [];
@@ -2936,18 +2982,6 @@ export default function Home() {
       setCsvMap(mapCsvHeaders(headers));
       setCsvImport({ headers, rows });
       return;
-    }
-    const valid = items.filter((item) => Number.isFinite(item.lat) && Number.isFinite(item.lng) && item.lat !== 0 && item.lng !== 0);
-    const response = await fetch("/api/app?action=inventory", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ items, projectId: currentProjectId }),
-    });
-    const result = await response.json();
-    if (response.ok) {
-      const all = await fetch(`/api/app?action=inventory&projectId=${currentProjectId}`).then((value) => value.json());
-      setBillboards(all.inventory);
-      setImportMessage(`${result.imported} imported · ${items.length - valid.length} without GPS skipped`);
     }
   }
 
@@ -3050,9 +3084,8 @@ export default function Home() {
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || 'Import failed');
-    const all = await fetch(`/api/app?action=inventory&projectId=${currentProjectId}`).then((value) => value.json());
-    setBillboards(all.inventory ?? []);
-    setImportMessage(`${result.imported} imported · ${result.rejected} without GPS skipped`);
+    setProjectLoadRevision(v=>v+1);
+    setImportMessage(`${result.created} new · ${result.linked} linked from the register · ${result.already} already linked${result.occupied?` · ${result.occupied} active on another project`:''}`);
     setCsvImport(null);
     setImportReview(null);
   }
@@ -3280,12 +3313,12 @@ export default function Home() {
 
   if (!user && !sharedProject) {
     return (
-      <main className="auth-screen">
+      <main className="auth-screen auth-entry">
+        <FieldMapArt/>
         <form className="login-card" onSubmit={login}>
           <span className="brand-mark brand-mark--logo"><img decoding="async" loading="lazy" src="/favicon.svg" alt="Spotlight OOH" /></span>
-          <span className="eyebrow">Secure access</span>
-          <h1>Spotlight OOH</h1>
-          <p>Sign in to manage inventory and campaign plans.</p>
+          <h1>Sign in to Spotlight OOH</h1>
+          <p>Manage outdoor media inventory and campaigns.</p>
           <label><span>Email</span><input name="email" type="email" required autoComplete="username" /></label>
           <label><span>Password</span><input name="password" type="password" required autoComplete="current-password" /></label>
           {loginError && <div className="login-error" role="alert">{loginError}</div>}
@@ -3295,8 +3328,42 @@ export default function Home() {
     );
   }
 
+  const workspaceDestination=(id:typeof activeTab,label:string,hint:string,icon:WorkspaceItem["icon"],singleProject=false):WorkspaceItem=>({
+    id,label,hint,icon,active:activeTab===id,
+    open:()=>{if(singleProject&&!currentProjectId&&projects[0])setCurrentProjectId(projects[0].id);setActiveTab(id);},
+  });
+  const mapDestination:WorkspaceItem={id:"planner",label:canPlan?"Planner":"Map",hint:"Explore locations and build media plans",icon:MapPin,
+    active:mapTab&&!isAllProjectsMap&&(mapPurpose==="planning"||isSharedView),
+    open:()=>{if(isAllProjectsMap&&projects[0])setCurrentProjectId(projects[0].id);setMapPurpose("planning");setActiveTab("planner");},
+  };
+  const workspaceGroups:WorkspaceGroup[]=isSharedView?[{label:"Shared project",items:[mapDestination,workspaceDestination("library","Image Library","Browse project evidence",ImageIcon)]}]:[
+    {label:"Overview",items:[
+      ...(canSeeDashboard?[workspaceDestination("dashboard","Dashboard","Review portfolio counts and project delivery",LayoutDashboard)]:[]),
+      ...(canView?[workspaceDestination("inventory-summary","Inventory Summary","Review the asset and face counts for a project",ChartNoAxesCombined,true)]:[]),
+    ]},
+    {label:"Media planning",items:[
+      ...(["admin","creator","viewer"].includes(user?.role||"")?[{id:"inventory",label:"Inventory",hint:"Find, filter and manage billboard records",icon:ClipboardList,active:mapTab&&mapPurpose==="inventory"&&!isAllProjectsMap,
+        open:()=>{if(isAllProjectsMap&&projects[0])setCurrentProjectId(projects[0].id);setMapPurpose("inventory");setPlanOpen(false);setSelected(null);setActiveTab("planner");}}]:[]),
+      mapDestination,
+      ...(user?.role==="admin"||isViewer?[{id:"all-projects",label:"All Projects Map",hint:"Explore billboard locations across projects",icon:Layers3,active:mapTab&&isAllProjectsMap,
+        open:()=>{setMapPurpose("inventory");setInventoryView("split");setInventoryMapShare(65);setPlanOpen(false);setCurrentProjectId(0);setActiveTab("planner");}}]:[]),
+    ]},
+    {label:"Campaign delivery",items:[
+      ...(canPlan?[workspaceDestination("flighting","Flighting","Manage billboard schedules and expiry reminders",CalendarDays,true),workspaceDestination("tracker","Execution","Track artwork, production and delivery",Workflow,true)]:[]),
+      ...(canView?[workspaceDestination("operations","Operations","Review bookings, notifications and activity",ClipboardList),workspaceDestination("costs","Costs","Compare rental, print, transport and flighting rates",ReceiptText,true)]:[]),
+      ...(canManage?[workspaceDestination("field","Field Management","Organize field teams, missions and validation",Users,true)]:[]),
+    ]},
+    {label:"Evidence & reporting",items:[
+      workspaceDestination("library","Image Library","Find billboard photos and lamp-post route evidence",ImageIcon),
+      ...(canPlan?[workspaceDestination("reports","Reports","Assemble and export visibility reports",FileDown,true)]:[]),
+    ]},
+    ...(user?.role==="admin"?[{label:"Administration",items:[workspaceDestination("settings","Settings","Manage access and inventory dictionaries",Settings2)]}]:[]),
+  ];
+  const currentWorkspace=workspaceGroups.flatMap(group=>group.items).find(item=>item.active);
+
   return (
-    <main className={isSharedView ? "app-shell app-shell--shared-view" : "app-shell"}>
+    <main className={isSharedView ? "app-shell app-shell--shared-view" : "app-shell app-shell--studio"}>
+      <a className="studio-skip" href="#studio-workspace">Skip to workspace</a>
       {user&&user.role!=='admin'&&projectsLoaded&&projects.length===0&&!noProjectsDismissed&&(
         <>
           <button className="plan-backdrop" onClick={() => setNoProjectsDismissed(true)} aria-label="Dismiss" />
@@ -3308,20 +3375,20 @@ export default function Home() {
           </div>
         </>
       )}
-      {projectLoadError&&activeTab!=='dashboard'&&<div className="ops-error" role="alert">{projectLoadError} <button className="text-button" onClick={()=>setProjectLoadRevision(value=>value+1)}>Retry loading</button></div>}
+      {projectLoadError&&activeTab!=='dashboard'&&<div className="ops-error studio-load-error" role="alert">{projectLoadError} <button className="text-button" onClick={()=>setProjectLoadRevision(value=>value+1)}>Retry loading</button></div>}
       <header className="topbar">
-        <div className="brand">
+        {user ? <div className="studio-context"><strong>{currentWorkspace?.label||"Workspace"}</strong><span>{currentProject?.name||"All projects"}</span></div> : <div className="brand">
           <span className="brand-mark brand-mark--logo"><img decoding="async" loading="lazy" src="/favicon.svg" alt="" /></span>
           <span>
             <strong>Spotlight OOH</strong>
             <small>Inventory management</small>
           </span>
-        </div>
+        </div>}
         <div className="topbar-actions">
           {user ? <label className="project-select">
             <span>Project</span>
-            <SearchSelect value={currentProjectId} onChange={(event) => setCurrentProjectId(Number(event.target.value))}>
-              {user.role === "admin" && <option value={0}>All projects map</option>}
+            <SearchSelect aria-label="Active project" value={currentProjectId} onChange={(event) => setCurrentProjectId(Number(event.target.value))}>
+              {(user.role==="admin"||activeTab==="dashboard")&&<option value={0}>{activeTab==="dashboard"?"All projects":"All projects map"}</option>}
               {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
             </SearchSelect>
           </label> : (
@@ -3330,7 +3397,7 @@ export default function Home() {
               <strong>{sharedProject?.name}</strong>
             </div>
           )}
-          {user&&activeTab==="planner"&&<label className="project-select header-board-type"><span>Board type</span><SearchSelect aria-label="Header board type" value={boardTypeFilter} onChange={event=>{setBoardTypeFilter(event.target.value);setSelected(null);}}><option value="All types">All types</option>{dictionaries.mediaType.map(([value,title])=><option key={value} value={value}>{title}</option>)}</SearchSelect></label>}
+          {user&&mapTab&&inventoryScope&&!centralScope&&<label className="project-select header-board-type"><span>Board type</span><SearchSelect aria-label="Header board type" value={boardTypeFilter} onChange={event=>{setBoardTypeFilter(event.target.value);setSelected(null);}}><option value="All types">All types</option>{dictionaries.mediaType.map(([value,title])=><option key={value} value={value}>{title}</option>)}</SearchSelect></label>}
           {canManage && (
             <WorkspaceActions>
               <span className="action-section-label">Project</span>
@@ -3370,7 +3437,7 @@ export default function Home() {
           )}
           {canPlan && !centralScope && (
             <button className="primary-button" onClick={() => { setActiveTab("planner"); setMapPurpose("planning"); setSelected(null); setPlanOpen(true); }}>
-              <Sparkles size={16} /> Build a plan
+              <MapPin size={16} /> Build a plan
               {shortlist.length > 0 && <span>{shortlist.length}</span>}
             </button>
           )}
@@ -3390,40 +3457,8 @@ export default function Home() {
         </div>
       </header>
 
-      <WorkspaceDock>
-        {(user?.role==="admin"||user?.role==="creator"||user?.role==="viewer") && <button aria-current={activeTab === "planner" && mapPurpose === "inventory" && !isAllProjectsMap ? "page" : undefined}
-          className={activeTab === "planner" && mapPurpose === "inventory" && !isAllProjectsMap ? "tab-btn tab-btn--active" : "tab-btn"}
-          onClick={() => {if(isAllProjectsMap&&projects[0])setCurrentProjectId(projects[0].id); setMapPurpose("inventory"); setPlanOpen(false); setSelected(null); setActiveTab("planner"); }}>
-          <ClipboardList size={16} /> Inventory
-        </button>}
-        {canView&&<button aria-current={activeTab==='inventory-summary'?'page':undefined} className={activeTab==='inventory-summary'?'tab-btn tab-btn--active':'tab-btn'} onClick={()=>{if(!currentProjectId&&projects[0])setCurrentProjectId(projects[0].id);setActiveTab('inventory-summary');}}><BarChart3 size={16}/>Inventory Summary</button>}
-        {canSeeDashboard && <button aria-current={activeTab === "dashboard" ? "page" : undefined} className={activeTab === "dashboard" ? "tab-btn tab-btn--active" : "tab-btn"} onClick={() => {if(!currentProjectId&&projects[0])setCurrentProjectId(projects[0].id);setActiveTab("dashboard");}}><BarChart3 size={16} /> Dashboard</button>}
-        {canView&&<button className={activeTab==='operations'?'tab-btn tab-btn--active':'tab-btn'} onClick={()=>setActiveTab('operations')} aria-current={activeTab==='operations'?'page':undefined}><ClipboardList size={16}/> Operations</button>}
-        <button
-          aria-current={activeTab === "planner" && !isAllProjectsMap && mapPurpose === "planning" ? "page" : undefined}
-          className={activeTab === "planner" && !isAllProjectsMap && mapPurpose === "planning" ? "tab-btn tab-btn--active" : "tab-btn"}
-          onClick={() => { if (isAllProjectsMap && projects[0]) setCurrentProjectId(projects[0].id); setMapPurpose("planning"); setActiveTab("planner"); }}
-        >
-          <MapPin size={16} /> Planner
-        </button>
-        {(user?.role === "admin" || isViewer) && (
-          <button
-            aria-current={isAllProjectsMap && activeTab === "planner" ? "page" : undefined}
-            className={isAllProjectsMap && activeTab === "planner" ? "tab-btn tab-btn--active" : "tab-btn"}
-            onClick={() => { setMapPurpose("inventory"); setInventoryView("split");setInventoryMapShare(65);setPlanOpen(false); setCurrentProjectId(0); setActiveTab("planner"); }}
-          >
-            <Layers3 size={16} /> All Projects Map
-          </button>
-        )}
-        <button aria-current={activeTab === "library" ? "page" : undefined} className={activeTab === "library" ? "tab-btn tab-btn--active" : "tab-btn"} onClick={() => setActiveTab("library")}><ImageIcon size={16} /> Image Library</button>
-        {canPlan && <button aria-current={activeTab === "flighting" ? "page" : undefined} className={activeTab === "flighting" ? "tab-btn tab-btn--active" : "tab-btn"} onClick={() => setActiveTab("flighting")}><Check size={16} /> Flighting</button>}
-        {canPlan && <button aria-current={activeTab === "tracker" ? "page" : undefined} className={activeTab === "tracker" ? "tab-btn tab-btn--active" : "tab-btn"} onClick={() => {if(!currentProjectId&&projects[0])setCurrentProjectId(projects[0].id);setActiveTab("tracker");}}><ClipboardList size={16} /> Execution</button>}
-        {canView && <button aria-current={activeTab === "costs" ? "page" : undefined} className={activeTab === "costs" ? "tab-btn tab-btn--active" : "tab-btn"} onClick={() => {if(!currentProjectId&&projects[0])setCurrentProjectId(projects[0].id);setActiveTab("costs");}}><BarChart3 size={16} /> Costs</button>}
-        {canManage && (
-          <button aria-current={activeTab === "field" ? "page" : undefined} className={activeTab === "field" ? "tab-btn tab-btn--active" : "tab-btn"} onClick={() => setActiveTab("field")}><Users size={16} /> Field Management</button>
-        )}
-        {canPlan&&<button aria-current={activeTab==='reports'?'page':undefined} className={activeTab==='reports'?'tab-btn tab-btn--active':'tab-btn'} onClick={()=>{if(!currentProjectId&&projects[0])setCurrentProjectId(projects[0].id);setActiveTab('reports');}}><FileDown size={16}/> Reports</button>}
-      </WorkspaceDock>
+      <WorkspaceDock groups={workspaceGroups} shared={isSharedView}/>
+      <div className="studio-workspace" id="studio-workspace" tabIndex={-1}>
       {projectToDelete&&<DeleteProjectModal key={projectToDelete.id} project={projectToDelete} onClose={()=>setProjectToDelete(null)} onDelete={confirmDeleteProject}/>}
       {activeTab === "settings" && user?.role === "admin" && <Deferred label="Loading settings…"><Settings section={settingsSection} onSection={setSettingsSection} onChanged={data=>setDictionaries(data.dictionaries)} userManagement={<section className="admin-page">
                 <div className="admin-page-head admin-page-head--bar">
@@ -3452,7 +3487,7 @@ export default function Home() {
       {activeTab==='reports'&&canPlan&&<Deferred label="Loading reports…"><ReportBuilder key={currentProjectId} projectId={currentProjectId} readOnly={!canPlan}/></Deferred>}
 
       {activeTab==='operations'&&canView&&<Deferred label="Loading operations…"><Operations key={`${currentProjectId}:${operationsSection}`} initialSection={operationsSection} projectId={currentProjectId} boards={billboards} role={user?.role||''}/></Deferred>}
-      {importReview&&<Deferred label="Preparing import review…"><ImportReview dictionaries={dictionaries} items={importReview} existing={billboards} onCancel={()=>setImportReview(null)} onImport={finishReviewedImport}/></Deferred>}
+      {importReview&&<Deferred label="Preparing import review…"><ImportReview key={currentProjectId} dictionaries={dictionaries} items={importReview} projectId={currentProjectId} onCancel={()=>setImportReview(null)} onImport={finishReviewedImport}/></Deferred>}
       <div className={`workspace planning-workspace${inventoryScope ? " inventory-workspace" : ""}${centralScope?" central-workspace":""}${planningScope ? " planner-desk" : ""}${planOpen && planningScope ? " planning-workspace--review" : ""}${activeTab !== "planner" ? " workspace--hidden" : ""}`} aria-hidden={activeTab !== "planner"}
         data-inventory-view={inventoryScope?inventoryView:undefined}
         style={inventoryScope?{"--inventory-map-share":`${inventoryMapShare}fr`,"--inventory-table-share":`${100-inventoryMapShare}fr`} as React.CSSProperties:undefined}>
@@ -3461,7 +3496,7 @@ export default function Home() {
           onOpen={(id:number)=>{setSelected(null);setCurrentProjectId(id);}}/></Deferred>}
         {inventoryScope&&<Deferred label="Preparing inventory controls…"><InventoryControls summaryFilter={summaryFilterLabel} onClearSummary={()=>{setSummaryAssetIds(null);setSummaryFilterLabel("");}} enrichmentPending={enrichmentPending} excludeFabricated={excludeFabricated} onExcludeFabricated={()=>setExcludeFabricated(value=>!value)} dictionaries={dictionaries} central={centralScope} boards={centralScope?centralAllBoards:billboards} rows={filtered} evidence={inventoryEvidence} geo={inventoryGeo} onGeo={setInventoryGeo}
           geoLoading={inventoryGeoLoading} geoError={inventoryGeoError} loading={loading} error={projectLoadError}
-          type={boardTypeFilter} onType={setBoardTypeFilter} status={availability} onStatus={setAvailability}
+          type={boardTypeFilter} onType={setBoardTypeFilter} status={availability} onStatus={setAvailability} query={query} onQuery={setQuery}
           flight={mapFlightFilter} onFlight={setMapFlightFilter} vendor={inventoryVendor} onVendor={setInventoryVendor}
           priority={inventoryPriority} onPriority={setInventoryPriority}
           onRoad={()=>setRoadOpen(true)}
@@ -3797,10 +3832,11 @@ export default function Home() {
                 </div>
               </div>
               {inventoryScope&&<nav className="inventory-detail-tabs" aria-label="Billboard detail sections">
-                {[["overview","Overview"],...canPlan&&!isAllProjectsMap?[["flight","Flighting"]]:[],...canManage?[["validation","Validation"]]:[],...(centralScope||selected.sourceAttributes&&Object.keys(selected.sourceAttributes).length)?[["attributes","Attributes"]]:[]].map(([key,title])=>
+                {[["overview","Overview"],...canPlan&&!isAllProjectsMap?[["flight","Flighting"]]:[],...(!isSharedView&&selected.inventoryDbId)?[["history","Flight history"]]:[],...canManage?[["validation","Validation"]]:[],...(centralScope||selected.sourceAttributes&&Object.keys(selected.sourceAttributes).length)?[["attributes","Attributes"]]:[]].map(([key,title])=>
                   <button key={key} aria-pressed={inventoryDetailCategory===key} onClick={()=>{setInventoryDetailCategory(key);inventoryDetailRef.current?.querySelector(".inventory-detail-content")?.scrollTo({top:0});}}>{title}</button>)}
               </nav>}
               <div className={inventoryScope?"inventory-detail-content":"detail-content-legacy"}>
+              {inventoryDetailCategory==="history"&&selected.inventoryDbId&&<Deferred label="Loading flight history…"><FlightHistory key={selected.inventoryDbId} inventoryId={selected.inventoryDbId} projectId={currentProjectId}/></Deferred>}
               <Deferred label="Loading billboard details…">
                 <AssetOverview dictionaries={dictionaries} board={selected} type={mediaTypeLabel(selected.mediaType)} flight={markerState(selected)}
                   selection={statusLabel(selected.status)} onEdit={inventoryScope&&canEditInventoryAttributes?()=>{setBulkEditBoards([selected]);setSelected(null);}:undefined}/>
@@ -3812,6 +3848,7 @@ export default function Home() {
                     <span className="eyebrow">Flight schedule</span>
                     <strong>{flightByAssetId.get(selected.id)?.flight_status ?? "unflighted"}</strong>
                   </div>
+                  {selected.activeFlightElsewhere&&<p className="studio-occupied-label">Active on another project. Confirm availability before flighting here.</p>}
                   <div className="flight-grid">
                     <label><span>Stage</span>
                       <SearchSelect value={flightDraft.stage} onChange={(event) => setFlightDraft((current) => ({ ...current, stage: event.target.value, flightStatus: event.target.value === "flighted" ? "flighted" : event.target.value === "removed" ? "deflighted" : current.flightStatus }))}>
@@ -4080,7 +4117,7 @@ export default function Home() {
                       {["admin","creator"].includes(user?.role ?? "") && <option value="new">+ Create a new project</option>}
                     </SearchSelect>
                   </label>
-                  {planTarget === "new" && <label>New project name<input aria-label="New plan project name" maxLength={200} value={planProjectName} disabled={planSaving} onChange={event=>setPlanProjectName(event.target.value)} placeholder="Campaign or client name" /></label>}
+                  {planTarget === "new" && <><label>New project name<input aria-label="New plan project name" maxLength={200} value={planProjectName} disabled={planSaving} onChange={event=>setPlanProjectName(event.target.value)} placeholder="Campaign or client name" /></label><div className="studio-project-date-fields"><label>Start date<input type="date" value={planProjectDates.starts_on} onChange={e=>setPlanProjectDates(d=>({...d,starts_on:e.target.value}))} disabled={planSaving}/></label><label>End date<input type="date" min={planProjectDates.starts_on||undefined} value={planProjectDates.ends_on} onChange={e=>setPlanProjectDates(d=>({...d,ends_on:e.target.value}))} disabled={planSaving}/></label></div></>}
                   <small>Billboards stay in their original projects. Saving also links them here.</small>
                 </div>
 
@@ -4215,10 +4252,13 @@ export default function Home() {
               <form className="modal-card compact-modal" onSubmit={createProject}>
                 <button type="button" className="close-detail" onClick={() => setProjectOpen(false)} aria-label="Close project form"><X size={17} /></button>
                 <span className="eyebrow">New project</span>
-                <h2>Create a project map</h2>
+                <h2>Create project</h2>
                 <label><span>Project name</span><input name="name" placeholder="e.g. Spotlight OOH" required /></label>
                 <label><span>Project type</span><input name="projectType" placeholder="e.g. Outdoor media audit" required /></label>
-                <button className="primary-button" type="submit"><Plus size={15} /> Create project</button>
+                <div className="studio-project-date-fields"><label><span>Start date</span><input name="starts_on" type="date" required /></label><label><span>End date</span><input name="ends_on" type="date" required /></label></div>
+                <label><span>Billboard list (optional)</span><input type="file" name="inventoryFile" accept=".csv,.kml" /><small>Export Excel lists as CSV. You’ll review matches to the central register before saving any billboards.</small></label>
+                {projectCreateState.error&&<p className="ops-error" role="alert">{projectCreateState.error}</p>}
+                <button className="primary-button" type="submit" disabled={projectCreateState.busy}><Plus size={15} /> {projectCreateState.busy?"Creating…":"Create project"}</button>
               </form>
             </>
           )}
@@ -4534,9 +4574,8 @@ export default function Home() {
           <section className="flighting-page">
             <div className="flighting-hero">
               <div>
-                <span className="eyebrow">Project flighting</span>
-                <h2>Schedules, stages and reminders</h2>
-                <p>Manage billboard stages, flighted duration, automatic daily deflighting reminders, and notification contacts for the selected project.</p>
+                <h2>Flighting schedule</h2>
+                <p>Track what’s ready to install, what’s live, and when each billboard needs to come down.</p>
               </div>
               <div className="flighting-hero-actions">
                 <button className="text-button" onClick={() => setActiveTab("planner")}>Back to map</button>
@@ -4554,6 +4593,8 @@ export default function Home() {
               <Metric value={dueFlightSchedules.length} label="Due for removal" />
             </div>
 
+            <details className="studio-flight-actions">
+              <summary><CalendarDays size={17}/><span>Bulk scheduling and notification contacts</span><ChevronDown size={16}/></summary>
             <div className="flighting-layout">
               <section className="flighting-card flighting-card--wide">
                 <div className="flighting-card-head">
@@ -4563,6 +4604,7 @@ export default function Home() {
                   </div>
                   <small>{readyForFlightAssets.length} delivered / received billboard(s)</small>
                 </div>
+                {readyForFlightAssets.some(asset=>asset.activeFlightElsewhere)&&<p className="studio-occupied-label">Some ready billboards are still active on another project. Check availability before applying a new flight.</p>}
                 <div className="flight-grid flight-grid--wide">
                   <label><span>Stage</span><SearchSelect value={flightDraft.stage} onChange={(event) => setFlightDraft((current) => ({ ...current, stage: event.target.value, flightStatus: event.target.value === "flighted" ? "flighted" : event.target.value === "removed" ? "deflighted" : current.flightStatus }))}><option value="design">Design</option><option value="printing">Printing</option><option value="transport">Transport</option><option value="ready">Ready</option><option value="flighted">Flighted</option><option value="removed">Deflighted / removed</option></SearchSelect></label>
                   <label><span>Status</span><SearchSelect value={flightDraft.stage === "flighted" ? "flighted" : flightDraft.flightStatus} onChange={(event) => { const value = event.target.value; setFlightDraft((current) => ({ ...current, stage: value === "flighted" ? "flighted" : value === "deflighted" ? "removed" : current.stage, flightStatus: current.stage === "flighted" ? "flighted" : value })); }}><option value="unflighted" disabled={flightDraft.stage === "flighted"}>Unflighted</option><option value="flighted">Flighted</option><option value="deflighted" disabled={flightDraft.stage === "flighted"}>Deflighted</option></SearchSelect></label>
@@ -4614,7 +4656,8 @@ export default function Home() {
               </section>
             </div>
 
-            <section className="flighting-card billboard-flight-table-card">
+            </details>
+            <section className="flighting-card billboard-flight-table-card" aria-busy={loading}>
               <div className="flighting-card-head">
                 <div>
                   <span className="eyebrow">Billboard register</span>
@@ -4671,61 +4714,11 @@ export default function Home() {
                     </div>
                   );
                 })}
-                {!filteredFlightAssets.length && <div className="empty-state">No billboard is ready for flighting. Set Delivered to RECEIVED in Execution & Cost Tracker first.</div>}
+                {!filteredFlightAssets.length && <div className="empty-state">{loading?"Loading the flighting register…":"No billboards match. To schedule a new billboard, mark it as received in Execution."}</div>}
               </div>
               <WorkspacePagination label="Flighting results pages" range={flightResultPage}/>
             </section>
 
-            <section className="flighting-card tracker-table-card">
-              <div className="flighting-card-head">
-                <div>
-                  <span className="eyebrow">Execution and cost tracker</span>
-                  <h3>Project tracker working table</h3>
-                </div>
-                <small>{filteredFlightAssets.length} visible row(s)</small>
-              </div>
-              <div className="tracker-table">
-                <div className="tracker-row tracker-row--head">
-                  <span>Billboard</span>
-                  <span>Vendor</span>
-                  <span>Artwork delivery</span>
-                  <span>Approval</span>
-                  <span>To vendor</span>
-                  <span>Printing</span>
-                  <span>Delivered</span>
-                  <span>Rental</span>
-                  <span>Printing cost</span>
-                  <span>Flighting cost</span>
-                  <span>Transport</span>
-                  <span>Total</span>
-                </div>
-                {flightResultPage.rows.map((asset) => {
-                  const total =
-                    Number(asset.rentalPrice || 0) +
-                    Number(asset.printingPrice || 0) +
-                    Number(asset.flightingPrice || 0) +
-                    Number(asset.transportPrice || 0);
-                  return (
-                    <div className="tracker-row" key={`tracker-${asset.id}`}>
-                      <span><strong>{asset.street}</strong><small>{asset.district} · {mediaTypeLabel(asset.mediaType)}</small></span>
-                      <span>{asset.vendor || asset.owner || "UNKNOWN"}</span>
-                      <SearchSelect value={trackerValue(asset, "artworkDelivery", "PENDING")} onChange={(event) => saveTrackerField(asset, "artworkDelivery", event.target.value)}>{EXECUTION_STATUS_OPTIONS.artworkDelivery.map((option) => <option key={option} value={option}>{option}</option>)}</SearchSelect>
-                      <SearchSelect value={trackerValue(asset, "artworkApproval", "PENDING")} onChange={(event) => saveTrackerField(asset, "artworkApproval", event.target.value)}>{EXECUTION_STATUS_OPTIONS.artworkApproval.map((option) => <option key={option} value={option}>{option}</option>)}</SearchSelect>
-                      <SearchSelect value={trackerValue(asset, "artworkToVendor", "PENDING")} onChange={(event) => saveTrackerField(asset, "artworkToVendor", event.target.value)}>{EXECUTION_STATUS_OPTIONS.artworkToVendor.map((option) => <option key={option} value={option}>{option}</option>)}</SearchSelect>
-                      <SearchSelect value={trackerValue(asset, "printingStatus", "NOT STARTED")} onChange={(event) => saveTrackerField(asset, "printingStatus", event.target.value)}>{EXECUTION_STATUS_OPTIONS.printingStatus.map((option) => <option key={option} value={option}>{option}</option>)}</SearchSelect>
-                      <SearchSelect value={trackerValue(asset, "deliveredToDestination", "PENDING")} onChange={(event) => saveTrackerField(asset, "deliveredToDestination", event.target.value)}>{EXECUTION_STATUS_OPTIONS.deliveredToDestination.map((option) => <option key={option} value={option}>{option}</option>)}</SearchSelect>
-                      <span>{Number(asset.rentalPrice || 0).toLocaleString("en-US")}</span>
-                      <span>{Number(asset.printingPrice || 0).toLocaleString("en-US")}</span>
-                      <span>{Number(asset.flightingPrice || 0).toLocaleString("en-US")}</span>
-                      <span>{Number(asset.transportPrice || 0).toLocaleString("en-US")}</span>
-                      <strong>{total.toLocaleString("en-US")}</strong>
-                    </div>
-                  );
-                })}
-                {!filteredFlightAssets.length && <div className="empty-state">No tracker rows match the current filters.</div>}
-              </div>
-              {trackerSavingId && <small className="tracker-saving">Saving tracker update…</small>}
-            </section>
           </section>
         </div>
       )}
@@ -4736,7 +4729,7 @@ export default function Home() {
             <div className="flighting-hero tracker-hero">
               <div>
                 <h2>{activeTab==="costs"?"Cost tracker":"Execution tracker"}</h2>
-                <p>{activeTab==="costs"?"Review inventory rates separately from artwork and delivery tasks. Existing transport costs remain included in totals.":"Track artwork, printing, delivery and flight dates for the selected project."}</p>
+                <p>{activeTab==="costs"?"Compare billboard rates. Totals include any recorded transport costs.":"Follow each billboard from artwork approval through production, delivery and flighting."}</p>
               </div>
               <div className="flighting-hero-actions">
                 <button className="text-button" onClick={() => setActiveTab("flighting")}>Flighting schedule</button>
@@ -4795,13 +4788,18 @@ export default function Home() {
               </div>
             </section>
 
-            <section className="flighting-card tracker-table-card">
+            <section className="flighting-card tracker-table-card" aria-busy={loading}>
               <div className="flighting-card-head">
                 <div>
-                  <span className="eyebrow">Working table</span>
-                  <h3>{filteredTrackerRows.length} billboard task row(s)</h3>
+                  <h3>{activeTab==="costs"?"Billboard rates":"Billboard tasks"}</h3>
+                  <small role="status">{filteredTrackerRows.length.toLocaleString()} billboards match</small>
                 </div>
                 {trackerSavingId && <small className="tracker-saving">Saving tracker update…</small>}
+                <label className="studio-tracker-sort">Sort by<SearchSelect aria-label="Sort tracker rows" value={(activeTab==="costs"&&trackerSort==="expiry")||(activeTab!=="costs"&&trackerSort==="cost")?"inventory":trackerSort} onChange={event=>setTrackerSort(event.target.value)}>
+                  <option value="inventory">Inventory order</option>
+                  <option value="name">Billboard name</option>
+                  {activeTab==="costs"?<option value="cost">Highest total cost</option>:<option value="expiry">Earliest expiry</option>}
+                </SearchSelect></label>
               </div>
               <div className="tracker-table">
                 <div className="tracker-row tracker-row--head">
@@ -4828,7 +4826,7 @@ export default function Home() {
                     </>}
                   </div>
                 ))}
-                {!filteredTrackerRows.length && <div className="empty-state">No tracker rows match the current filters.</div>}
+                {!filteredTrackerRows.length && <div className="empty-state">{loading?"Loading billboard records…":"No billboards match the current filters."}</div>}
               </div>
               <WorkspacePagination label="Tracker results pages" range={trackerResultPage}/>
             </section>
@@ -4861,6 +4859,7 @@ export default function Home() {
               <strong>{flightByAssetId.get(flightAssetPopup.id)?.flight_status ?? "unflighted"}</strong>
               <small>Expiry: {shortDate(flightByAssetId.get(flightAssetPopup.id)?.end_at)}</small>
             </div>
+            {flightAssetPopup.activeFlightElsewhere&&<p className="studio-occupied-label">Active on another project. Confirm availability before flighting here.</p>}
 
             <div className="flight-grid">
               <label><span>Stage</span><SearchSelect value={flightDraft.stage} onChange={(event) => setFlightDraft((current) => ({ ...current, stage: event.target.value, flightStatus: event.target.value === "flighted" ? "flighted" : event.target.value === "removed" ? "deflighted" : current.flightStatus }))}><option value="design">Design</option><option value="printing">Printing</option><option value="transport">Transport</option><option value="ready">Ready</option><option value="flighted">Flighted</option><option value="removed">Deflighted / removed</option></SearchSelect></label>
@@ -4884,11 +4883,14 @@ export default function Home() {
           <section className="library-panel">
             <div className="library-head">
               <div>
-                <span className="eyebrow">Image library</span>
-                <h2>{imageLibraryRouteGroups.length} lamp-post routes · {billboards.filter(item=>item.mediaType==='lamp-post').length} lamp posts</h2>
-                <p>Shared route photos appear once with the road name and pole total. Other asset and field photos stay grouped by area.</p>
+                <h2>Image library</h2>
+                <p>Browse billboard and field photos by area, and lamp-post photos by road route.</p>
               </div>
               <button className="text-button" onClick={() => setActiveTab("planner")}>Back to map</button>
+            </div>
+            <div className="studio-library-tools">
+              <label><Search size={17}/><input type="search" aria-label="Search images and routes" placeholder="Search by asset, road or area" value={libraryQuery} onChange={event=>setLibraryQuery(event.target.value)}/></label>
+              <span role="status">{libraryRoutes.length.toLocaleString()} routes / {libraryPhotoRows.length.toLocaleString()} other images</span>
             </div>
             {!imageLibraryRouteGroups.length&&!imageLibraryGroups.length && (
               <div className="empty-state library-empty">
@@ -4896,11 +4898,12 @@ export default function Home() {
                 <small>Add Photo URL values during CSV import, manual billboard entry, or field collection.</small>
               </div>
             )}
-            {!!imageLibraryRouteGroups.length&&(
+            {Boolean(libraryTerms.length&&(imageLibraryRouteGroups.length||imageLibraryGroups.length)&&!libraryRoutes.length&&!libraryPhotoRows.length)&&<div className="empty-state library-empty">No photos match “{deferredLibraryQuery.trim()}”<button className="text-button" onClick={()=>setLibraryQuery("")}>Clear search</button></div>}
+            {!!libraryRoutes.length&&(
               <section className="image-library-area image-library-route-area">
                 <div className="image-library-area-head">
-                  <div><span className="eyebrow">Lamp-post routes</span><h3>One route record, not one card per pole</h3></div>
-                  <strong>{imageLibraryRouteGroups.length} route{imageLibraryRouteGroups.length===1?'':'s'} · {imageLibraryRouteGroups.reduce((sum,route)=>sum+route.photos.length,0)} distinct image{imageLibraryRouteGroups.reduce((sum,route)=>sum+route.photos.length,0)===1?'':'s'}</strong>
+                  <div><h3>Lamp-post routes</h3><p>One evidence entry per road route</p></div>
+                  <strong>{libraryRoutes.length.toLocaleString()} routes</strong>
                 </div>
                 <div className="image-library-route-list">
                   {libraryRoutePage.rows.map(route=>(
@@ -4979,8 +4982,9 @@ export default function Home() {
         resetFilters();dashboardInventoryFilters.current={ids,label};setSummaryAssetIds(ids);setSummaryFilterLabel(label);
         setMapPurpose(user?.role==='planner'?'planning':'inventory');setPlanOpen(false);setInventoryView('split');setSelected(null);setActiveTab('planner');
       }}/></Deferred>}
-      {activeTab === "dashboard" && canSeeDashboard && <Deferred label="Loading dashboard…"><Dashboard projectId={currentProjectId} projects={projects} onProject={setCurrentProjectId}
+      {activeTab === "dashboard" && canSeeDashboard && <Deferred label="Loading dashboard…"><Dashboard projectId={currentProjectId} projects={projects} user={user} onProject={setCurrentProjectId} onCreateProject={()=>{setProjectCreateState({busy:false,error:""});setActiveTab("planner");setProjectOpen(true);}} onDatesChanged={(id:number,dates:Partial<Project>)=>setProjects(rows=>rows.map(p=>p.id===id?{...p,...dates}:p))}
         onNavigate={(destination:string,filters:any={})=>{
+          if(destination==='master-map'){resetFilters();setMapPurpose("inventory");setInventoryView("split");setPlanOpen(false);setSelected(null);setCurrentProjectId(0);setActiveTab("planner");return;}
           // Viewers can only reach the read-only inventory; other dashboard tiles are inert for them.
           if(user?.role==='viewer'){
             if(destination==='inventory'){dashboardInventoryFilters.current=filters;setMapPurpose("inventory");setPlanOpen(false);setInventoryView("split");setSelected(null);setActiveTab("planner");}
@@ -5002,9 +5006,8 @@ export default function Home() {
           <div className="field-command-page">
             <section className="field-command-hero">
               <div>
-                <span className="eyebrow">Field Management</span>
-                <h2>{currentProject?.name ?? "Selected project"}</h2>
-                <p>Manage collection missions, field users, groups, and admin boundaries for this project.</p>
+                <h2>Field management</h2>
+                <p>Coordinate missions, manage field teams, and review collected evidence for {currentProject?.name ?? "this project"}.</p>
               </div>
               {canManage && <div className="field-command-actions">
                 <button className="primary-button" onClick={() => { setEditingMission(null); setMissionFormOpen(true); }}><Plus size={15} /> New mission</button>
@@ -5019,9 +5022,12 @@ export default function Home() {
               <Metric value={userGroups.length} label="Groups" />
               <Metric value={boundaries.length} label="Boundaries" />
             </section>
+            <nav className="studio-field-links" aria-label="Field management sections">
+              <a href="#field-missions">Missions</a><a href="#field-team">Teams &amp; groups</a><a href="#field-boundaries">Boundaries</a><button type="button" onClick={()=>setActiveTab("library")}>Image evidence</button>
+            </nav>
 
             <section className="field-management-grid">
-              <section className="field-panel field-panel--wide">
+              <section className="field-panel field-panel--wide" id="field-missions" tabIndex={-1}>
                 <div className="field-panel-head field-panel-head--table">
                   <div>
                     <span className="eyebrow">Missions</span>
@@ -5072,7 +5078,7 @@ export default function Home() {
                 </div>
               </section>
 
-              <section className="field-panel">
+              <section className="field-panel" id="field-team" tabIndex={-1}>
                 <div className="field-panel-head field-panel-head--table">
                   <div><span className="eyebrow">Field Team &amp; Groups</span><h3>{fieldUsers.length} field users - {userGroups.length} groups</h3><small>Group field users to assign missions faster.</small></div>
                   {canManage && <button className="text-button" onClick={() => { setEditingGroup(null); setGroupFormOpen(true); }}><Plus size={15} /> New group</button>}
@@ -5103,7 +5109,7 @@ export default function Home() {
                 </div>
               </section>
 
-              <section className="field-panel">
+              <section className="field-panel" id="field-boundaries" tabIndex={-1}>
                 <div className="field-panel-head field-panel-head--table">
                   <div>
                     <span className="eyebrow">Admin Boundaries</span>
@@ -5224,6 +5230,7 @@ export default function Home() {
                 />
               </label>
             </div>
+            {assignNewProjectName.trim()&&<div className="studio-project-date-fields"><label>Start date<input type="date" name="starts_on" required /></label><label>End date<input type="date" name="ends_on" required /></label></div>}
             <div className="assign-project-summary">
               <strong>{shortlist.length}</strong>
               <span>selected from the current map</span>
@@ -5255,6 +5262,7 @@ export default function Home() {
           </div>
         </>
       )}
+      </div>
     </main>
   );
 }

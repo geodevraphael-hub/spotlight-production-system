@@ -9,7 +9,12 @@ import {assignPoleGps,submitPoleGps} from '../../pole-verification.mjs';
 import {populateLocations} from '../../automatic-location.mjs';
 import { auditedDatabase } from '../../activity-audit.mjs';
 import { setupOperations, enqueue, deliverJobs, type DeliveryContext } from '../../operations-store';
-import { validCoordinates, dayKey, inventoryFingerprint } from '../../operations-rules.mjs';
+import { validCoordinates, dayKey } from '../../operations-rules.mjs';
+import {setupBillboardRegister,registerProjectImport,billboardRegisterQuality} from '../../billboard-register.mjs';
+import {projectDates,projectDatesTable,insertProjectDates,updateProjectDates} from '../../project-dates.mjs';
+import {otherActiveFlights,billboardFlightHistory} from '../../flight-occupancy.mjs';
+import {validRequestOrigin} from '../../request-origin.mjs';
+import {setupCampaignTools} from '../../campaign-store.mjs';
 import { initializeOnce } from '../../initialize-once.mjs';
 import { parseSmsAcknowledgement } from '../../sms-provider.mjs';
 import { planningWorkspace, savePlanningWorkspace } from '../../planning-store.mjs';
@@ -441,6 +446,8 @@ const setup = initializeOnce(async () => {
     // Existing databases already have this column.
   }
   await setupLocationEvidence(db);
+  await db.prepare(projectDatesTable).run();
+  await setupBillboardRegister(db);
   const count = await db.prepare("SELECT COUNT(*) AS total FROM users").first<{ total: number }>();
   if (!count?.total) {
     const salt = crypto.randomUUID();
@@ -1083,13 +1090,15 @@ export async function GET(request: Request) {
     if (project.share_protected !== 0 && (!code || code !== project.share_code.toUpperCase())) {
       return json({ error: "Secret code required", protected: true }, 401);
     }
-    const rows = await env.DB.prepare(`
+    const [rows,schedules]=await Promise.all([env.DB.prepare(`
       SELECT i.id AS inventory_id,i.data
       FROM inventory i
       LEFT JOIN inventory_projects ip ON ip.inventory_id=i.id AND ip.project_id=?
       WHERE ip.project_id IS NOT NULL OR COALESCE(json_extract(i.data,'$.projectId'),1)=?
       ORDER BY i.id
-    `).bind(project.id, project.id).all<{ inventory_id: number; data: string }>();
+    `).bind(project.id, project.id).all<{ inventory_id: number; data: string }>(),
+    env.DB.prepare("SELECT asset_id,stage,flight_status,start_at,end_at,duration_days FROM flight_schedules WHERE project_id=?").bind(project.id).all<any>()]);
+    const schedulesByAsset=new Map(schedules.results.map(row=>[Number(row.asset_id),row]));
     return json({
       project: {
         id: project.id,
@@ -1109,13 +1118,31 @@ export async function GET(request: Request) {
             item[field] = `${imageUrl.pathname}${imageUrl.search}`;
           }
         }
-        return { ...item, inventoryDbId: row.inventory_id, projectId: project.id };
-      }).filter((item) => validCoordinates(item.lat,item.lng)),
+        const schedule=schedulesByAsset.get(Number(item.id));
+        const own=Number(item.projectId??1)===project.id;
+        return { ...item,flightStatus:schedule?schedule.flight_status??"unflighted":own?item.flightStatus??"unflighted":"unflighted",
+          flightStage:schedule?schedule.stage??"design":own?item.flightStage??"design":"design",
+          flightExpiry:schedule?schedule.end_at??"":own?item.flightExpiry??"":"",
+          flightStart:schedule?schedule.start_at??"":own?item.flightStart??"":"",
+          flightDurationDays:schedule?schedule.duration_days??0:own?item.flightDurationDays??0:0,
+          inventoryDbId: row.inventory_id, projectId: project.id };
+      }).filter((item:any) => validCoordinates(item.lat,item.lng)),
     });
   }
   const user = await currentUser(request);
   if (!user) return json({ error: "Unauthorized" }, 401);
   if (action === "me") return json({ user });
+  if(action==="billboard-register-quality"){
+    if(user.role!=="admin")return json({error:"Only administrators can check the central register."},403);
+    try{return json(await billboardRegisterQuality(env.DB));}
+    catch{return json({error:"The register check could not be completed. Try again."},500);}
+  }
+  if(action==="billboard-flight-history"){
+    const id=Number(url.searchParams.get("inventoryId")),scope=Number(url.searchParams.get("projectId"));
+    if(!Number.isSafeInteger(id)||id<=0||!Number.isSafeInteger(scope)||scope<0)return json({error:"Choose a billboard."},400);
+    const result=await billboardFlightHistory(env.DB,user,id,scope);
+    return result?json(result):json({error:"Billboard not accessible."},403);
+  }
   if(action === "inventory-image")return inventoryImage(env.DB,user,url.searchParams);
   if(action === "location-status"){
     try{const progress=await locationProgress(env.DB,user,Number(url.searchParams.get('projectId')),Number(url.searchParams.get('since')));const enabled=Boolean(runtimeSecret('LOCATIONIQ_KEY')&&!runtimeSecret('LOCATIONIQ_PAUSED_REASON'));if(progress.pending&&enabled&&progress.blockedUntil<=Date.now())scheduleLocationEnrichment();return json({...progress,enabled});}
@@ -1175,30 +1202,31 @@ export async function GET(request: Request) {
       WHERE i.id IN (${projectInventoryIds})
       ORDER BY i.id
     `).bind(projectId, projectId).all<{ inventory_id: number; data: string }>();
-    const [rows,schedules,bookingByInventory] = await Promise.all([rowsPromise,env.DB.prepare("SELECT asset_id,stage,flight_status,start_at,end_at,duration_days FROM flight_schedules WHERE project_id=?").bind(projectId).all<any>(),assetBookings(env.DB,Date.now(),projectId)]);
+    const [rows,schedules,bookingByInventory,external] = await Promise.all([rowsPromise,env.DB.prepare("SELECT asset_id,stage,flight_status,start_at,end_at,duration_days FROM flight_schedules WHERE project_id=?").bind(projectId).all<any>(),assetBookings(env.DB,Date.now(),projectId),otherActiveFlights(env.DB,projectId)]);
     const schedulesByAsset = new Map((schedules.results as any[]).map((row) => [Number(row.asset_id), row]));
 
     return json({
       inventory: rows.results.map((row: { inventory_id: number; data: string }) => {
         const item = JSON.parse(row.data);
-        const baseItem = { ...item, ...bookingByInventory.get(row.inventory_id), inventoryDbId: row.inventory_id, projectId, originalAssetId: Number(item.id) };
+        const scopeDefaults=Number(item.projectId??1)===projectId?{}:{flightStatus:"unflighted",flightStage:"design",flightExpiry:"",flightStart:"",flightDurationDays:0};
+        const baseItem = { ...item,...scopeDefaults, ...bookingByInventory.get(row.inventory_id),activeFlightElsewhere:external.has(row.inventory_id), inventoryDbId: row.inventory_id, projectId, originalAssetId: Number(item.id) };
         const schedule = schedulesByAsset.get(Number(item.id));
         if (!schedule) return baseItem;
         return {
           ...baseItem,
-          flightStage: schedule.stage ?? item.flightStage ?? "design",
-          flightStatus: schedule.flight_status ?? item.flightStatus ?? "unflighted",
-          flightExpiry: schedule.end_at ?? item.flightExpiry ?? "",
-          flightStart: schedule.start_at ?? item.flightStart ?? "",
-          flightDurationDays: schedule.duration_days ?? item.flightDurationDays ?? "",
+          flightStage: schedule.stage ?? "design",
+          flightStatus: schedule.flight_status ?? "unflighted",
+          flightExpiry: schedule.end_at ?? "",
+          flightStart: schedule.start_at ?? "",
+          flightDurationDays: schedule.duration_days ?? 0,
         };
       }).filter((item: any) => validCoordinates(item.lat,item.lng)),
     });
   }
   if (action === "projects") {
     const query = user.role === "admin"
-      ? "SELECT * FROM projects ORDER BY created_at DESC"
-      : "SELECT p.* FROM projects p JOIN project_users pu ON pu.project_id=p.id WHERE pu.user_id=? ORDER BY p.created_at DESC";
+      ? "SELECT p.*,d.starts_on,d.ends_on FROM projects p LEFT JOIN project_dates d ON d.project_id=p.id ORDER BY p.created_at DESC"
+      : "SELECT p.*,d.starts_on,d.ends_on FROM projects p JOIN project_users pu ON pu.project_id=p.id LEFT JOIN project_dates d ON d.project_id=p.id WHERE pu.user_id=? ORDER BY p.created_at DESC";
     const rows = user.role === "admin"
       ? await env.DB.prepare(query).all()
       : await env.DB.prepare(query).bind(user.id).all();
@@ -1566,7 +1594,7 @@ export async function POST(request: Request) {
     catch(error:any){return json({error:error.status?error.message:"Unable to remove billboards from the project."},error.status||500);}
   }
   if(action === "assign-central-inventory"){
-    try{return json(await assignCentralInventory(db,user,body));}
+    try{if(body.newProjectName)projectDates(body);return json(await assignCentralInventory(db,user,body));}
     catch(error:any){return json({error:error.status?error.message:"Unable to assign billboards."},error.status||500);}
   }
   if (action === "inventory-bulk-preview" || action === "inventory-bulk-save") {
@@ -1582,7 +1610,7 @@ export async function POST(request: Request) {
     catch(error:any) { return json({error:error.status ? error.message : "Unable to enrich this billboard. No inventory data was changed."},error.status || 500); }
   }
   if (action === "planner-save") {
-    try { return json(await savePlanningWorkspace(db,user,body)); }
+    try {if(body.newProjectName)projectDates(body);return json(await savePlanningWorkspace(db,user,body)); }
     catch (error: any) { return json({error:error.status ? error.message : 'Unable to save the plan. No partial changes were applied.'},error.status || 500); }
   }
   if (action === "logout") {
@@ -1620,8 +1648,9 @@ export async function POST(request: Request) {
   }
   if (action === "inventory") {
     const items = Array.isArray(body.items) ? body.items : [];
-    const projectId = Number(body.projectId) || 1;
-    if (!['admin','creator','planner'].includes(user.role) || (user.role !== 'admin' && !await db.prepare('SELECT 1 FROM project_users WHERE project_id=? AND user_id=?').bind(projectId,user.id).first())) return json({error:'Forbidden'},403);
+    const projectId=Number(body.projectId);
+    if(!Number.isSafeInteger(projectId)||projectId<=0)return json({error:'Choose a destination project.'},400);
+    if(!['admin','creator','planner'].includes(user.role)||!await db.prepare("SELECT id FROM projects WHERE id=? AND (?='admin' OR created_by=? OR EXISTS(SELECT 1 FROM project_users WHERE project_id=projects.id AND user_id=?))").bind(projectId,user.role,user.id,user.id).first())return json({error:'Forbidden'},403);
     const {dictionaries}=await readDictionaries(env.DB);
     let valid;
     try {
@@ -1629,25 +1658,17 @@ export async function POST(request: Request) {
         .map((item) => ({ ...validateRegisterFields(item,dictionaries.priority.map(([code]:any)=>code)), projectId,lastEditedBy:user.id,lastEditedAt:Date.now() }));
     } catch(error) { return json({error:error instanceof Error?error.message:'Invalid asset registration fields'},400); }
     if(valid.length!==items.length) return json({error:'Every asset must have valid latitude and longitude coordinates. No records were saved.'},400);
-    if (body.importMode) {
-      const stored = await db.prepare('SELECT i.data FROM inventory i JOIN inventory_projects ip ON ip.inventory_id=i.id WHERE ip.project_id=?').bind(projectId).all<{data:string}>();
-      const fingerprints = new Set(stored.results.map((row:{data:string})=>inventoryFingerprint(JSON.parse(row.data))));
+    if (body.importMode || body.previewImport) {
+      if(!validRequestOrigin(request))return json({error:"Invalid request origin."},403);
       for (const [index,item] of valid.entries()) {
-        const fingerprint=inventoryFingerprint(item);
-        if(fingerprints.has(fingerprint)) return json({error:`Row ${index+2} duplicates an existing or imported billboard. Review the name, GPS and board type.`},409);
         if(!String(item.street||'').trim())return json({error:`Row ${index+2} needs a name`},400);
         if(!dictionaries.mediaType.some(([code]:any)=>code===item.mediaType))return json({error:`Row ${index+2} needs a supported board type`},400);
-        fingerprints.add(fingerprint);
       }
-      const importedAt=Date.now();
-      const writes=valid.flatMap(item=>{
-        const serialized=JSON.stringify(item);
-        return [db.prepare('INSERT INTO inventory(source_id,data,latitude,longitude,created_at) VALUES(?,?,?,?,?)').bind(Number(item.id)||null,serialized,Number(item.lat),Number(item.lng),importedAt),
-          db.prepare('INSERT INTO inventory_projects(inventory_id,project_id,assigned_by,assigned_at) SELECT id,?,?,? FROM inventory WHERE data=? AND created_at=? ORDER BY id DESC LIMIT 1').bind(projectId,user.id,importedAt,serialized,importedAt)];
-      });
-      if(writes.length)await db.batch(writes);
-      scheduleLocationEnrichment();
-      return json({imported:valid.length,rejected:0});
+      try{
+        const result=await registerProjectImport(db,user,projectId,valid,body.previewImport===true);
+        if("created" in result&&result.created)scheduleLocationEnrichment();
+        return json(result);
+      }catch(error:any){return json({error:error.status?error.message:"The billboard register could not be checked. Try again."},error.status||500);}
     }
     for (const candidate of valid) {
       let item=candidate;
@@ -1666,6 +1687,9 @@ export async function POST(request: Request) {
           .bind(sourceId, JSON.stringify(item), Number(item.lat), Number(item.lng), Date.now()).run();
         inventoryId = Number(result.meta.last_row_id);
       } else {
+        const stored=JSON.parse(exists.data);
+        item={...item,id:stored.id,projectId:stored.projectId??1,flightStatus:stored.flightStatus,flightStage:stored.flightStage,flightStart:stored.flightStart,flightExpiry:stored.flightExpiry,flightDurationDays:stored.flightDurationDays};
+        delete item.activeFlightElsewhere;
         await db.prepare("UPDATE inventory SET data=?, latitude=?, longitude=? WHERE id=?")
           .bind(JSON.stringify(item), Number(item.lat), Number(item.lng), exists.id).run();
       }
@@ -1677,13 +1701,26 @@ export async function POST(request: Request) {
     scheduleLocationEnrichment();
     return json({ imported: valid.length, rejected: items.length - valid.length });
   }
+  if(action==="project-dates"){
+    if(!validRequestOrigin(request))return json({error:"Invalid request origin."},403);
+    try{await setupCampaignTools(env.DB);return json({dates:await updateProjectDates(db,user,Number(body.projectId),body)});}
+    catch(error:any){return json({error:error.message},error.status||400);}
+  }
   if (action === "projects" && (user.role === "admin" || user.role === "creator")) {
+    if(!validRequestOrigin(request))return json({error:"Invalid request origin."},403);
+    let dates;
+    try{dates=projectDates(body);}catch(error:any){return json({error:error.message},400);}
+    const name=String(body.name||"").trim(), type=String(body.projectType||"Outdoor media").trim();
+    if(!name||name.length>200||!type||type.length>100)return json({error:"Enter a project name and type."},400);
     const token = crypto.randomUUID().replaceAll("-", "");
     const code = shareCode();
-    const result = await db.prepare("INSERT INTO projects (name,project_type,share_token,share_code,created_by,created_at) VALUES (?,?,?,?,?,?)")
-      .bind(String(body.name), String(body.projectType || "Outdoor media"), token, code, user.id, Date.now()).run();
-    await db.prepare("INSERT INTO project_users (project_id,user_id) VALUES (?,?)").bind(result.meta.last_row_id, user.id).run();
-    return json({ project: { id: result.meta.last_row_id, name: body.name, project_type: body.projectType, share_token: token, share_code: code, share_protected: 1 } }, 201);
+    await db.batch([
+      db.prepare("INSERT INTO projects (name,project_type,share_token,share_code,created_by,created_at) VALUES (?,?,?,?,?,?)").bind(name,type,token,code,user.id,Date.now()),
+      insertProjectDates(db,token,dates),
+      db.prepare("INSERT INTO project_users (project_id,user_id) SELECT id,? FROM projects WHERE share_token=?").bind(user.id,token),
+    ]);
+    const project=await db.prepare("SELECT id,name,project_type,share_token,share_code,share_protected,created_by FROM projects WHERE share_token=?").bind(token).first();
+    return json({project:{...project,...dates}},201);
   }
   if (action === "assign-billboards-to-project" && (user.role === "admin" || user.role === "creator")) {
     const sourceProjectId = Number(body.sourceProjectId) || 0;
@@ -1858,10 +1895,15 @@ export async function POST(request: Request) {
   }
   if (action === "flight-schedule" && (user.role === "admin" || user.role === "creator" || user.role === "planner")) {
     const projectId = Number(body.projectId) || 0;
-    const assetIds = Array.isArray(body.assetIds) ? body.assetIds.map(Number).filter(Boolean) : [Number(body.assetId)].filter(Boolean);
+    const assetIds = [...new Set<number>((Array.isArray(body.assetIds) ? body.assetIds.map(Number) : [Number(body.assetId)]).filter(Number.isSafeInteger))];
     if (!projectId || !assetIds.length) return json({ error: "Project and billboards are required" }, 400);
-    const allowed = user.role === "admin" || Boolean(await db.prepare("SELECT 1 FROM project_users WHERE project_id=? AND user_id=?").bind(projectId, user.id).first());
+    const allowed = Boolean(await db.prepare("SELECT id FROM projects WHERE id=? AND (?='admin' OR created_by=? OR EXISTS(SELECT 1 FROM project_users WHERE project_id=projects.id AND user_id=?))").bind(projectId,user.role,user.id,user.id).first());
     if (!allowed) return json({ error: "Forbidden" }, 403);
+    const targets=await db.prepare(`SELECT i.id,CAST(json_extract(i.data,'$.id') AS INTEGER) assetId,COALESCE(json_extract(i.data,'$.projectId'),1) sourceProject
+     FROM inventory i WHERE i.id IN (${projectInventoryIds}) AND CAST(json_extract(i.data,'$.id') AS INTEGER) IN (SELECT value FROM json_each(?))`)
+     .bind(projectId,projectId,JSON.stringify(assetIds)).all();
+    const targetsByAsset=new Map((targets.results as {id:number;assetId:number;sourceProject:number}[]).map(row=>[row.assetId,row]));
+    if(targets.results.length!==assetIds.length||targetsByAsset.size!==assetIds.length)return json({error:"One or more billboard records are missing or ambiguous in this project."},409);
     const now = Date.now();
     const stage = String(body.stage ?? "design");
     const flightStatus = normalizedFlightStatus(stage, String(body.flightStatus ?? (stage === "flighted" ? "flighted" : "unflighted")));
@@ -1870,32 +1912,21 @@ export async function POST(request: Request) {
     const endAt = body.endAt ? Number(body.endAt) : (startAt && durationDays ? startAt + durationDays * 86400000 : null);
     const reminderDays = Number(body.reminderDays) || 0;
     const note = String(body.note ?? "");
-    const previousSchedules = await db.prepare(`SELECT asset_id,stage,flight_status,start_at,end_at,duration_days FROM flight_schedules WHERE project_id=?`).bind(projectId).all<any>();
+    const previousSchedules = await db.prepare(`SELECT asset_id,stage,flight_status,start_at,end_at,duration_days FROM flight_schedules WHERE project_id=?`).bind(projectId).all();
     const previousByAsset = new Map((previousSchedules.results as any[]).map((row) => [Number(row.asset_id), row]));
     const flightedAssetIds = assetIds.filter((assetId: number) => previousByAsset.get(Number(assetId))?.flight_status !== 'flighted');
-    const deflightedAssetIds = assetIds.filter((assetId) => previousByAsset.get(Number(assetId))?.flight_status === "flighted" && flightStatus === "deflighted");
+    const deflightedAssetIds = assetIds.filter((assetId) => ["flighted","expired"].includes(previousByAsset.get(assetId)?.flight_status) && flightStatus === "deflighted");
+    const scheduleWrites=[];
     for (const assetId of assetIds) {
       const previous = previousByAsset.get(Number(assetId));
-      const effectiveStart = body.startAt ? startAt : previous?.flight_status === 'flighted' ? previous.start_at : startAt;
-      const effectiveEnd = body.endAt ? endAt : effectiveStart && durationDays ? effectiveStart + durationDays*86400000 : null;
-      await db.prepare("INSERT INTO flight_schedules (project_id,asset_id,stage,flight_status,start_at,end_at,duration_days,reminder_days,note,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(project_id,asset_id) DO UPDATE SET stage=excluded.stage,flight_status=excluded.flight_status,start_at=excluded.start_at,end_at=excluded.end_at,duration_days=excluded.duration_days,reminder_days=excluded.reminder_days,note=excluded.note,created_by=excluded.created_by,updated_at=excluded.updated_at")
-        .bind(projectId, assetId, stage, flightStatus, effectiveStart, effectiveEnd, durationDays, reminderDays, note, user.id, now, now).run();
-      const inventoryRow = await db.prepare(`
-        SELECT i.id,i.data
-        FROM inventory i
-        LEFT JOIN inventory_projects ip ON ip.inventory_id=i.id AND ip.project_id=?
-        WHERE (ip.project_id IS NOT NULL OR COALESCE(json_extract(i.data,'$.projectId'),1)=?)
-          AND CAST(json_extract(i.data,'$.id') AS INTEGER)=?
-        LIMIT 1
-      `).bind(projectId, projectId, assetId).first<{ id: number; data: string }>();
-      if (inventoryRow) {
-        const inventoryData = JSON.parse(inventoryRow.data);
-        inventoryData.flightStatus = flightStatus;
-        inventoryData.flightStage = stage;
-        inventoryData.flightExpiry = effectiveEnd ?? "";
-        await db.prepare("UPDATE inventory SET data=? WHERE id=?").bind(JSON.stringify(inventoryData), inventoryRow.id).run();
-      }
+      const effectiveStart=flightStatus==='deflighted'&&previous?previous.start_at:body.startAt?startAt:previous?.flight_status==='flighted'?previous.start_at:startAt;
+      const effectiveEnd=flightStatus==='deflighted'&&previous?previous.end_at:body.endAt?endAt:effectiveStart&&durationDays?effectiveStart+durationDays*86400000:null;
+      scheduleWrites.push(db.prepare("INSERT INTO flight_schedules (project_id,asset_id,stage,flight_status,start_at,end_at,duration_days,reminder_days,note,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(project_id,asset_id) DO UPDATE SET stage=excluded.stage,flight_status=excluded.flight_status,start_at=excluded.start_at,end_at=excluded.end_at,duration_days=excluded.duration_days,reminder_days=excluded.reminder_days,note=excluded.note,created_by=excluded.created_by,updated_at=excluded.updated_at")
+        .bind(projectId, assetId, stage, flightStatus, effectiveStart, effectiveEnd, flightStatus==='deflighted'&&previous?previous.duration_days:durationDays, reminderDays, note, user.id, now, now));
+      const target=targetsByAsset.get(assetId);
+      if(target?.sourceProject===projectId)scheduleWrites.push(db.prepare("UPDATE inventory SET data=json_set(data,'$.flightStatus',?,'$.flightStage',?,'$.flightExpiry',?) WHERE id=? AND COALESCE(json_extract(data,'$.projectId'),1)=?").bind(flightStatus,stage,effectiveEnd??"",target.id,projectId));
     }
+    await db.batch(scheduleWrites);
     if (flightStatus === "flighted" && flightedAssetIds.length) {
       const contacts = await db.prepare("SELECT * FROM project_contacts WHERE project_id IN (0, ?)").bind(projectId).all<any>();
       const emails = [...new Set((contacts.results as any[]).flatMap((row) => splitContacts(row.emails)))];

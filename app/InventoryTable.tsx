@@ -2,7 +2,7 @@
 import {DEFAULT_DICTIONARIES,dictionaryLabel} from './inventory-dictionaries.mjs';
 import SearchSelect from './SearchSelect';
 import {useEffect,useMemo,useState,useRef} from 'react';
-import {Download,RefreshCw,Plus,FileUp,ArrowUpDown,X,Map,Table2,PanelsTopLeft,SlidersHorizontal} from 'lucide-react';
+import {Download,RefreshCw,Plus,FileUp,ArrowUpDown,X,Map,Table2,PanelsTopLeft,SlidersHorizontal,Search} from 'lucide-react';
 import {GEO_LEVELS,inventoryFilterGeography,changeGeography,inventoryGeography,inventoryCsv} from './inventory-workflow.mjs';
 import {markerState} from './map-symbols.mjs';
 const estimatedPole=(b:any)=>b?.mediaType==='lamp-post'&&b.positionSource==='estimated-road-stretch'&&b.positionVerified!==true;
@@ -14,20 +14,19 @@ function exportRows(items:any[],evidence:any){
  const link=document.createElement('a');link.href=url;link.download='spotlight-inventory.csv';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 export function InventoryControls({summaryFilter="",onClearSummary,enrichmentPending=0,excludeFabricated=false,onExcludeFabricated,dictionaries=DEFAULT_DICTIONARIES,boards,rows,evidence,geo,onGeo,geoLoading,geoError,loading,error,
- type,onType,status,onStatus,flight,onFlight,vendor,onVendor,priority='',onPriority,onRefresh,onReset,
+ type,onType,status,onStatus,flight,onFlight,vendor,onVendor,query='',onQuery,priority='',onPriority,onRefresh,onReset,
  onAdd,onRoad,onImport,onTemplate,canManage,isAdmin,projectFilter,onProject,projectNames,view,onView,message,central=false}:any){
  const [expanded,setExpanded]=useState(false);
  const vendors=useMemo(()=>[...new Set(boards.map((b:any)=>b.owner).filter(Boolean))].sort() as string[],[boards]);
  const {options,ready}=useMemo(()=>inventoryFilterGeography(boards,evidence,geo),[boards,evidence,geo]);
- const active=Number(Boolean(summaryFilter))+Number(excludeFabricated)+Object.values(geo).filter(Boolean).length+Number(type!=='All types')+Number(Boolean(vendor))+Number(Boolean(priority))+Number(status!=='All status')+Number(flight!=='All flight status')+Number(projectFilter!=='All projects');
+ const active=Number(Boolean(summaryFilter))+Number(Boolean(query.trim()))+Number(excludeFabricated)+Object.values(geo).filter(Boolean).length+Number(type!=='All types')+Number(Boolean(vendor))+Number(Boolean(priority))+Number(status!=='All status')+Number(flight!=='All flight status')+Number(projectFilter!=='All projects');
  function areaSelect(key:string,title:string){return <label key={key}>{title}<SearchSelect aria-label={`Inventory ${title}`} disabled={geoLoading} value={geo[key]} onChange={e=>onGeo(changeGeography(geo,key,e.target.value))}><option value="">All {title.toLowerCase()}</option><option value="__missing__">Not available / stale</option>{options[key].map((o:any)=><option key={o.value} value={o.value}>{o.label}</option>)}</SearchSelect></label>;}
  return <section className="inventory-controls" aria-label="Inventory controls">
   <header className="inventory-register-head">
-   <div className="inventory-title"><h1>{central?'All-project map':'Inventory'}</h1><span>{loading?'Loading…':`${rows.length} of ${boards.length} Assets`}</span>{enrichmentPending>0&&<small role="status">Location details queued: {enrichmentPending} assets</small>}</div>
+   <div className="inventory-title"><h1>{central?'All-project map':'Inventory'}</h1><span aria-live="polite">{loading?'Loading…':`${rows.length.toLocaleString()} of ${boards.length.toLocaleString()} assets`}</span>{enrichmentPending>0&&<small role="status">Location details queued: {enrichmentPending} assets</small>}</div>
    <div className="inventory-view-switch" role="group" aria-label="Inventory view">
     {[['split','Split',PanelsTopLeft],['map','Map',Map],['table','Table',Table2]].map(([value,title,Icon]:any)=><button key={value} aria-pressed={view===value} onClick={()=>onView(value)}><Icon size={15}/>{title}</button>)}
    </div>
-   <button className="inventory-exclude-fabricated" aria-pressed={excludeFabricated} onClick={onExcludeFabricated}>Exclude Fabricated banners</button>
    <div className="inventory-actions">
     <button disabled={loading} onClick={onRefresh} aria-label="Refresh inventory" title="Refresh inventory"><RefreshCw size={15}/></button>
     <button disabled={!rows.length||loading} onClick={()=>exportRows(rows,evidence)}><Download size={15}/>Export</button>
@@ -38,23 +37,27 @@ export function InventoryControls({summaryFilter="",onClearSummary,enrichmentPen
   </header>
   {summaryFilter&&<div className="inventory-summary-filter" role="status"><span>Inventory Summary · {summaryFilter}</span><button onClick={onClearSummary} aria-label="Clear Inventory Summary filter"><X size={13}/>Clear summary filter</button></div>}
   <div className="inventory-quick-filters">
-   <label className="inventory-vendor">Vendor<SearchSelect aria-label="Inventory vendor filter" value={vendor} onChange={e=>onVendor(e.target.value)}><option value="">All vendors</option>{vendors.map(v=><option key={v} value={v}>{v}</option>)}</SearchSelect></label>
+   <label className="studio-inventory-search">Find an asset<span><Search size={15}/><input type="search" aria-label="Search inventory" value={query} onChange={event=>onQuery(event.target.value)} placeholder="Name, vendor or registration"/></span></label>
+   <label className="inventory-vendor studio-quick-geo">Vendor<SearchSelect aria-label="Inventory vendor filter" value={vendor} onChange={e=>onVendor(e.target.value)}><option value="">All vendors</option>{vendors.map(v=><option key={v} value={v}>{v}</option>)}</SearchSelect></label>
+   <div className="studio-quick-geo studio-geography-band">
    {central?<><label>Board type<SearchSelect aria-label="Central board type" value={type} onChange={e=>onType(e.target.value)}><option>All types</option>{dictionaries.mediaType.map(([value,title]:any)=><option key={value} value={value}>{title}</option>)}</SearchSelect></label>
     <label>Flight status<SearchSelect aria-label="Central flight status" value={flight} onChange={e=>onFlight(e.target.value)}><option>All flight status</option>{['flighted','unflighted','expired','deflighted'].map(v=><option key={v} value={v}>{label(v)}</option>)}</SearchSelect></label>
-    {areaSelect('region','Region')}</>:GEO_LEVELS.filter(([key])=>key!=='council').map(([key,title])=>areaSelect(key,title))}
+    {areaSelect('region','Region')}</>:GEO_LEVELS.filter(([key])=>key==='region'||key==='district').map(([key,title])=>areaSelect(key,title))}
+   </div>
    <button aria-expanded={expanded} aria-controls="inventory-more-filters" onClick={()=>setExpanded(!expanded)}><SlidersHorizontal size={15}/>Filters{active>0?` (${active})`:''}</button>
    {active>0&&<button onClick={onReset} title="Clear all filters" aria-label="Clear all inventory filters"><X size={15}/></button>}
   </div>
   {expanded&&<div className="inventory-filter-popover" id="inventory-more-filters" onKeyDown={e=>{if(e.key==='Escape')setExpanded(false);}}>
    <header><strong>{central?'Location & inventory filters':'Refine inventory'}</strong><button aria-label="Close inventory filters" onClick={()=>setExpanded(false)}><X size={17}/></button></header>
    <div className="inventory-filters">
+    <label>Vendor<SearchSelect aria-label="Vendor in advanced filters" value={vendor} onChange={e=>onVendor(e.target.value)}><option value="">All vendors</option>{vendors.map(v=><option key={v} value={v}>{v}</option>)}</SearchSelect></label>
     {projectNames&&<label>Project<SearchSelect aria-label="Inventory project filter" value={projectFilter} onChange={e=>onProject(e.target.value)}><option>All projects</option>{projectNames.map((p:string)=><option key={p}>{p}</option>)}</SearchSelect></label>}
     <label>Board type<SearchSelect value={type} onChange={e=>onType(e.target.value)}><option value="All types">All types</option>{dictionaries.mediaType.map(([value,title]:any)=><option key={value} value={value}>{title}</option>)}</SearchSelect></label>
     <label>Priority<SearchSelect value={priority} onChange={e=>onPriority(e.target.value)}><option value="">All priorities</option>{dictionaries.priority.map(([v,title]:any)=><option key={v} value={v}>{title}</option>)}<option value="__missing__">Not assigned</option></SearchSelect></label>
     <label>Inventory status<SearchSelect value={status} onChange={e=>onStatus(e.target.value)}><option>All status</option>{dictionaries.status.map(([value,title]:any)=><option key={value} value={value}>{title}</option>)}</SearchSelect></label>
     <label>Flight status<SearchSelect value={flight} onChange={e=>onFlight(e.target.value)}><option>All flight status</option>{['flighted','unflighted','expired','deflighted'].map(v=><option key={v} value={v}>{label(v)}</option>)}</SearchSelect></label>
-    {areaSelect('council','Council')}
-    {central&&GEO_LEVELS.filter(([key])=>!['region','council'].includes(key)).map(([key,title])=>areaSelect(key,title))}
+    {GEO_LEVELS.map(([key,title])=>areaSelect(key,title))}
+    <label className="studio-checkbox"><input type="checkbox" checked={excludeFabricated} onChange={onExcludeFabricated}/>Exclude fabricated banners</label>
    </div>
    <p className="inventory-provenance">{geoLoading?'Loading location data…':`${ready} of ${boards.length} location records current. Location IQ / NBS 2022. Village populations are estimates, not measured audience.`}</p>
    <footer><button onClick={onReset}>Clear filters</button>{canManage&&isAdmin&&<button onClick={onTemplate}>Download import template</button>}<button className="primary-button" onClick={()=>setExpanded(false)}>Show {rows.length} billboards</button></footer>
@@ -119,7 +122,7 @@ export default function InventoryTable({dictionaries=DEFAULT_DICTIONARIES,boards
       <td>{g.council?.name??'Unavailable'}<small>{g.local?.name??'Unavailable'}</small></td>
       <td>{g.village?.name??'Unavailable'}{g.village?.population!=null&&<small>{Number(g.village.population).toLocaleString()} residents · estimate</small>}</td>
       <td>{b.faces??'—'}</td><td>{b.width>0&&b.height>0?`${b.width} × ${b.height} m`:'Not recorded'}</td>
-      <td>{dictionaryLabel(dictionaries,'priority',assetPriority(b))||'Not assigned'}</td><td>{b.bookingStatus?label(b.bookingStatus):'Not checked'}{b.reservedFaces>0&&<small>{b.reservedFaces} face(s) reserved</small>}</td>
+      <td>{dictionaryLabel(dictionaries,'priority',assetPriority(b))||'Not assigned'}</td><td>{b.bookingStatus?label(b.bookingStatus):'Not checked'}{b.activeFlightElsewhere&&<small className="studio-occupied-label">Active on another project</small>}{b.reservedFaces>0&&<small>{b.reservedFaces} face(s) reserved</small>}</td>
       <td>{dictionaryLabel(dictionaries,'status',b.status??'not-selected')}</td><td>{(central?b.centralStates??[markerState(b)]:[markerState(b)]).map((state:string)=><span key={state} className={`inventory-flight inventory-flight--${state}`}>{label(state)}</span>)}{central&&b.centralStates?.length>1&&<small>Varies by project</small>}</td>
       <td>{b.photoUrl||b.photoOriginalUrl?'Attached':'Missing'}</td>
      </tr>;

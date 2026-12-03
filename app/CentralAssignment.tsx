@@ -4,6 +4,8 @@ import {useEffect,useRef,useState} from 'react';
 import {X,Check,FolderPlus,FolderOpen} from 'lucide-react';
 export default function CentralAssignment({boards,projects,hiddenCount,onClose,onSaved}:any){
  const [mode,setMode]=useState('existing'),[target,setTarget]=useState(''),[name,setName]=useState(''),[type,setType]=useState('Outdoor media');
+ const [startsOn,setStartsOn]=useState(''),[endsOn,setEndsOn]=useState('');
+ const datesReady=mode!=='new'||Boolean(startsOn&&endsOn&&startsOn<=endsOn);
  const [confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[uncertain,setUncertain]=useState(false),[error,setError]=useState('');
  const root=useRef<HTMLDivElement>(null),sending=useRef(false),request=useRef<any>(null);
  useEffect(()=>{
@@ -15,10 +17,10 @@ export default function CentralAssignment({boards,projects,hiddenCount,onClose,o
  const destination=mode==='new'?name.trim():projects.find((p:any)=>String(p.id)===target)?.name;
  const already=mode==='existing'?boards.filter((b:any)=>b.memberships?.some((p:any)=>String(p.id)===target)).length:0;
  async function save(){
-  if(sending.current||!confirmed||!destination)return;
+  if(sending.current||!confirmed||!destination||!datesReady)return;
   sending.current=true;setBusy(true);setError('');
   request.current??={requestId:crypto.randomUUID(),ids:boards.map((b:any)=>b.inventoryDbId),confirmed:true,
-   ...(mode==='new'?{newProjectName:name.trim(),projectType:type.trim()}:{targetProjectId:Number(target)})};
+   ...(mode==='new'?{newProjectName:name.trim(),projectType:type.trim(),starts_on:startsOn,ends_on:endsOn}:{targetProjectId:Number(target)})};
   try{
    const response=await fetch('/api/app?action=assign-central-inventory',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(request.current)});
    const data=await response.json();
@@ -50,7 +52,7 @@ export default function CentralAssignment({boards,projects,hiddenCount,onClose,o
      <fieldset disabled={busy||uncertain}>
       {mode==='existing'?<label>Destination project<SearchSelect value={target} onChange={e=>{setTarget(e.target.value);changed();}}><option value="">Choose a project</option>{projects.map((p:any)=><option key={p.id} value={p.id}>{p.name} · #{p.id}</option>)}</SearchSelect></label>:
        <><label>New project name<input maxLength={200} value={name} placeholder="Enter project name" onChange={e=>{setName(e.target.value);changed();}}/></label>
-        <label>Project type<input maxLength={100} value={type} onChange={e=>{setType(e.target.value);changed();}}/></label></>}
+        <label>Project type<input maxLength={100} value={type} onChange={e=>{setType(e.target.value);changed();}}/></label><div className="studio-project-date-fields"><label>Start date<input type="date" value={startsOn} onChange={e=>{setStartsOn(e.target.value);changed();}}/></label><label>End date<input type="date" value={endsOn} min={startsOn||undefined} onChange={e=>{setEndsOn(e.target.value);changed();}}/></label></div></>}
      </fieldset>
      <p className="assignment-note"><Check size={17}/>Current projects and billboard attributes stay unchanged. Only new project links are added.</p>
      <p className="assignment-secondary">Existing flight schedules, plans, contacts and project users are not copied. Users with access to the destination project will also see these billboards.</p>
@@ -61,7 +63,7 @@ export default function CentralAssignment({boards,projects,hiddenCount,onClose,o
     <section className="assignment-records"><h3>Selected billboards</h3><div tabIndex={0} aria-label="Selected billboards and their current projects"><ul>{boards.map((b:any)=><li key={b.inventoryDbId}><strong>{b.street}</strong><span>{b.projectName||'Unassigned'}</span><small>Inventory #{b.inventoryDbId}{mode==='existing'&&b.memberships?.some((p:any)=>String(p.id)===target)?' · Already linked':''}</small></li>)}</ul></div></section>
    </div>
    <footer><label><input type="checkbox" checked={confirmed} disabled={busy||uncertain||!destination} onChange={e=>setConfirmed(e.target.checked)}/>I confirm the destination for {boards.length===1?'this billboard':`these ${boards.length} billboards`}.</label>
-    <div><button disabled={busy} onClick={onClose}>Cancel</button><button className="assignment-save" disabled={busy||!confirmed||!destination||!boards.length||boards.length>500||(mode==='new'&&!type.trim())} onClick={save}>{busy?'Assigning…':uncertain?'Retry safely':mode==='new'?'Create project & assign':'Assign billboards'}</button></div>
+    <div><button disabled={busy} onClick={onClose}>Cancel</button><button className="assignment-save" disabled={busy||!confirmed||!destination||!datesReady||!boards.length||boards.length>500||(mode==='new'&&!type.trim())} onClick={save}>{busy?'Assigning…':uncertain?'Retry safely':mode==='new'?'Create project & assign':'Assign billboards'}</button></div>
    </footer>
   </div>
  </div>;

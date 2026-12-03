@@ -2,6 +2,7 @@ import { decisionSettings } from './planning-decision.mjs';
 import { validCoordinates } from './operations-rules.mjs';
 import { compactInventoryData } from './inventory-images.mjs';
 import { inventoryMemberships, projectInventoryIds } from './project-inventory.mjs';
+import {projectDates,insertProjectDates} from './project-dates.mjs';
 const plannerRoles = new Set(['admin', 'creator', 'planner']);
 export const mayPlan = user => plannerRoles.has(user?.role);
 const access = `(?='admin' OR EXISTS (SELECT 1 FROM project_users pu WHERE pu.project_id=p.id AND pu.user_id=?))`;
@@ -103,6 +104,7 @@ export async function savePlanningWorkspace(db, user, body) {
     if (newName.length>200) fail('Project name must be at most 200 characters.');
     writes.push(db.prepare('INSERT INTO projects(name,project_type,share_token,share_code,created_by,created_at) VALUES(?,?,?,?,?,?)')
       .bind(newName,'Outdoor media',token,crypto.randomUUID().slice(0,8),user.id,now));
+    const dates=projectDates(body,false);if(dates)writes.push(insertProjectDates(db,token,dates));
   } else {
     const project=await db.prepare(`SELECT p.id FROM projects p WHERE p.id=? AND ${access}`).bind(projectId,user.role,user.id).first();
     if (!project) throw Object.assign(new Error('Choose an accessible destination project.'),{status:403});

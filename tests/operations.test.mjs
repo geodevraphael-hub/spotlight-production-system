@@ -474,6 +474,7 @@ test('authenticated main API writes record the editor for inventory, flight and 
     import {auditedDatabase} from ${JSON.stringify(auditUrl)};
     import {validateRegisterFields} from ${JSON.stringify(new URL('../app/asset-register.mjs',import.meta.url).href)};
     import {validCoordinates} from ${JSON.stringify(rulesUrl)};
+    import {projectInventoryIds} from ${JSON.stringify(new URL('../app/project-inventory.mjs',import.meta.url).href)};
     const env=globalThis.__testEnv; const setup=async()=>{}; const currentUser=async()=>globalThis.__testUser;
     const json=(value,status=200)=>Response.json(value,{status});
     const normalizedFlightStatus=(stage,status)=>status;
