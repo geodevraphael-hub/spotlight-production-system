@@ -21,6 +21,7 @@ export default function FlightHistory({inventoryId,projectId}:{inventoryId:numbe
    {data.activeElsewhere&&<p className="studio-occupied-label">Active on another project.</p>}
    <h4>Project schedules</h4>
    {data.schedules.length?<ul>{data.schedules.map((row:any,index:number)=><li key={index}><strong>{row.project}</strong><span>{label(row.status)}</span><small>Flight start: {format(row.startAt)} · Scheduled expiry: {format(row.endAt)}</small></li>)}</ul>:<p>No flight schedules recorded.</p>}
+   {data.archivedSchedules?.length>0&&<><h4>Schedules retained from merges</h4><ul>{data.archivedSchedules.map((row:any,index:number)=><li key={index}><strong>{row.project}</strong><span>{label(row.status)} · originally record #{row.recordId}</span><small>Flight start: {format(row.startAt)} · Scheduled expiry: {format(row.endAt)}</small></li>)}</ul></>}
    <h4>Latest status changes</h4>
    {data.changes.length?<ul>{data.changes.map((row:any,index:number)=><li key={index}><strong>{row.project}</strong><span>{label(row.previousStatus)} → {label(row.status)}</span><small>Recorded {format(row.recordedAt,instant)}{row.status==='flighted'?` · Flight start: ${format(row.startAt)} · Scheduled expiry: ${format(row.endAt)}`:''}</small></li>)}</ul>:<p>No audited flight changes recorded.</p>}
   </>}

@@ -5,7 +5,8 @@ import {billboardRegisterQuality,registerProjectImport,setupBillboardRegister} f
 import {billboardFlightHistory,otherActiveFlights} from '../app/flight-occupancy.mjs';
 import {portfolioDashboard} from '../app/dashboard-data.mjs';
 import {projectDates,projectDatesTable,updateProjectDates} from '../app/project-dates.mjs';
-import {compareRegisterRecords,registerAudit,registerAuditDetail} from '../app/register-audit.mjs';
+import {compareRegisterRecords,registerAudit,registerAuditDetail,decideRegisterMatch} from '../app/register-audit.mjs';
+import {previewRegisterMerge,mergeRegisterMatch} from '../app/register-merge.mjs';
 
 const admin={id:1,role:'admin'},creator={id:2,role:'creator'},viewer={id:7,role:'viewer'};
 const board=(more={})=>({id:101,street:'Morocco Junction — Side A',owner:'Visible Media Ltd',mediaType:'large-format',lat:-6.79,lng:39.21,width:10,height:5,from:'Morocco',to:'Posta',...more});
@@ -16,7 +17,7 @@ async function fixture(t){
  CREATE TABLE projects(id INTEGER PRIMARY KEY,name TEXT,created_by INTEGER);
  CREATE TABLE project_users(project_id INTEGER,user_id INTEGER);
  CREATE TABLE flight_schedules(project_id INTEGER,asset_id INTEGER,stage TEXT,flight_status TEXT,start_at INTEGER,end_at INTEGER,updated_at INTEGER);
- CREATE TABLE asset_activity(id INTEGER PRIMARY KEY,project_id INTEGER,asset_id INTEGER,created_at INTEGER,detail TEXT,event TEXT);
+ CREATE TABLE asset_activity(id INTEGER PRIMARY KEY,project_id INTEGER,asset_id INTEGER,created_at INTEGER,detail TEXT,event TEXT,actor_id INTEGER);
  CREATE TABLE project_campaigns(project_id INTEGER,starts_on TEXT,ends_on TEXT);
  INSERT INTO projects VALUES(1,'Private original campaign',1),(2,'Destination project',2),(3,'Another project',1);
  INSERT INTO project_users VALUES(2,2),(2,7);
@@ -150,4 +151,108 @@ test('admin audit returns matching vendors and projects; past links retain histo
  assert.equal((await registerAudit(db,admin)).scanned,3);
  assert.equal(sql.prepare('SELECT count(*) total FROM inventory').get().total,3);
  assert.equal(sql.prepare('SELECT count(*) total FROM asset_activity').get().total,2);
+});
+
+async function mergeFixture(t){
+ const f=await fixture(t);
+ f.sql.exec(`CREATE TABLE users(id INTEGER PRIMARY KEY,role TEXT); INSERT INTO users VALUES(1,'admin');
+  ALTER TABLE flight_schedules ADD COLUMN id INTEGER;
+  ALTER TABLE flight_schedules ADD COLUMN duration_days INTEGER DEFAULT 14;
+  ALTER TABLE flight_schedules ADD COLUMN reminder_days INTEGER DEFAULT 3;
+  ALTER TABLE flight_schedules ADD COLUMN note TEXT DEFAULT '';
+  ALTER TABLE flight_schedules ADD COLUMN last_notified_at INTEGER;
+  ALTER TABLE flight_schedules ADD COLUMN created_by INTEGER DEFAULT 1;
+  ALTER TABLE flight_schedules ADD COLUMN created_at INTEGER DEFAULT 400;
+  CREATE UNIQUE INDEX unique_flight ON flight_schedules(project_id,asset_id);
+  CREATE TABLE bookings(id INTEGER PRIMARY KEY,inventory_id INTEGER,project_id INTEGER,face INTEGER,starts_on TEXT,ends_on TEXT,status TEXT);
+  CREATE TABLE actual_costs(id INTEGER PRIMARY KEY,inventory_id INTEGER,amount_minor INTEGER);
+  CREATE TABLE validation_assignments(id INTEGER PRIMARY KEY,project_id INTEGER,asset_id INTEGER,assigned_to INTEGER,status TEXT,updated_at INTEGER,report TEXT,UNIQUE(project_id,asset_id,assigned_to));
+  CREATE TABLE issue_tasks(id INTEGER PRIMARY KEY,asset_id INTEGER);
+  CREATE TABLE notification_audit(id INTEGER PRIMARY KEY,asset_id INTEGER);
+  CREATE TABLE notification_jobs(id INTEGER PRIMARY KEY,asset_id INTEGER);
+  CREATE TABLE campaign_plans(id INTEGER PRIMARY KEY,project_id INTEGER,data TEXT,updated_at INTEGER);
+  CREATE TABLE plans(user_id INTEGER PRIMARY KEY,data TEXT,updated_at INTEGER);
+  ALTER TABLE project_campaigns ADD COLUMN id TEXT;
+  ALTER TABLE project_campaigns ADD COLUMN asset_ids TEXT;
+  ALTER TABLE project_campaigns ADD COLUMN version INTEGER DEFAULT 1;
+  CREATE TABLE report_share_variants(token TEXT PRIMARY KEY,excluded_assets TEXT);
+  CREATE TABLE shared_lamppost_photos(id INTEGER PRIMARY KEY,asset_ids TEXT);`);
+ return f;
+}
+test('an approved match only merges with fresh typed confirmation and keeps links, original schedules, activity and operational references',async t=>{
+ const {db,sql,add}=await mergeFixture(t);
+ const keep=add(board({id:700,faces:2,registrationNumber:'KM-99',photoUrl:'https://example.test/kept.jpg'}));
+ const retire=add(board({id:701,faces:2,registrationNumber:'KM99',lng:39.21001,photoUrl:'https://example.test/retired.jpg'}),2);
+ const pair={leftId:keep,rightId:retire,version:0};
+ let review=await decideRegisterMatch(db,admin,{...pair,decision:'dismissed'});
+ assert.equal((await registerAudit(db,admin)).totalPairs,0);
+ assert.equal((await registerAudit(db,admin,{state:'dismissed'})).totalPairs,1);
+ await assert.rejects(previewRegisterMerge(db,admin,{...pair,version:review.version,keepId:keep}),/Approve this match/);
+ review=await decideRegisterMatch(db,admin,{...pair,version:review.version,decision:'pending'});
+ review=await decideRegisterMatch(db,admin,{...pair,version:review.version,decision:'approved'});
+ const selection={...pair,version:review.version,keepId:keep};
+ assert.equal(sql.prepare('SELECT COUNT(*) n FROM inventory').get().n,2);
+ assert.equal((await registerAudit(db,admin,{state:'approved'})).pairs[0].decision.state,'approved');
+ await assert.rejects(previewRegisterMerge(db,viewer,selection),/Only administrators/);
+ const now=Date.now();
+ const addFlight=sql.prepare('INSERT INTO flight_schedules(id,project_id,asset_id,stage,flight_status,start_at,end_at,updated_at,last_notified_at) VALUES(?,?,?,?,?,?,?,?,?)');
+ addFlight.run(1,1,700,'removed','deflighted',now-5000,now-1000,now-500,now);
+ addFlight.run(2,1,701,'flighted','flighted',now-3000,now+10000,now-200,null);
+ addFlight.run(3,2,701,'flighted','flighted',now-3000,now+10000,now-100,null);
+ sql.prepare('INSERT INTO inventory_projects VALUES(?,?,?,?)').run(retire,3,1,100);
+ const refs=[
+  ['INSERT INTO actual_costs VALUES(1,?,876)',[retire]],['INSERT INTO notification_audit VALUES(1,701)',[]],
+  ['INSERT INTO notification_jobs VALUES(1,701)',[]],['INSERT INTO issue_tasks VALUES(1,701)',[]],
+  ["INSERT INTO validation_assignments VALUES(1,2,701,9,'ok',1,?)",[JSON.stringify({inventoryId:retire,photo:'evidence'})]],
+  ["INSERT INTO bookings VALUES(1,?,2,1,'2020-01-01','2020-02-01','reserved')",[retire]],
+  ["INSERT INTO project_campaigns(id,project_id,asset_ids) VALUES('campaign',2,?)",[JSON.stringify([keep,retire])]],
+  ["INSERT INTO report_share_variants VALUES('report',?)",[JSON.stringify([retire])]],
+  ["INSERT INTO shared_lamppost_photos VALUES(1,?)",[JSON.stringify([retire])]],
+  ["INSERT INTO campaign_plans VALUES(1,2,?,1)",[JSON.stringify({identity:'inventory-db',shortlist:[retire],costs:{[retire]:{rental:990}}})]],
+  ["INSERT INTO plans VALUES(1,?,1)",[JSON.stringify({shortlist:[701],costs:{701:{rental:990}}})]],
+  ["INSERT INTO asset_activity(project_id,asset_id,created_at,detail,event) VALUES(2,701,?,?,'Flight schedule updated')",
+   [now,JSON.stringify({entity:'flight_schedules',before:{status:'unflighted'},after:{status:'flighted',startAt:now-3000}})]],
+ ];
+ for(const [query,params] of refs)sql.prepare(query).run(...params);
+ const preview=await previewRegisterMerge(db,admin,selection);
+ assert.deepEqual(preview.blockers,[]);assert.equal(preview.addedProjects,2);assert.equal(preview.archivedSchedules.length,1);
+ const confirmation={...selection,confirmation:`MERGE ${keep}`,fingerprint:preview.fingerprint,requestId:crypto.randomUUID()};
+ await assert.rejects(mergeRegisterMatch(db,admin,{...confirmation,confirmation:'yes'}),/exact confirmation/);
+ sql.exec("UPDATE flight_schedules SET note='Changed after preview' WHERE id=3");
+ await assert.rejects(mergeRegisterMatch(db,admin,confirmation),/Preview the merge again/);
+ const refreshed=await previewRegisterMerge(db,admin,selection);
+ const request={...confirmation,fingerprint:refreshed.fingerprint};
+ const result=await mergeRegisterMatch(db,admin,request);
+ assert.deepEqual(await mergeRegisterMatch(db,admin,request),result);
+ assert.equal(sql.prepare('SELECT COUNT(*) n FROM inventory').get().n,1);
+ assert.equal(JSON.parse(sql.prepare('SELECT data FROM inventory').get().data).photoUrl,'https://example.test/kept.jpg');
+ assert.equal(JSON.parse(sql.prepare('SELECT retired_record FROM billboard_merge_archive').get().retired_record).data.photoUrl,'https://example.test/retired.jpg');
+ assert.deepEqual(sql.prepare('SELECT project_id FROM inventory_projects ORDER BY project_id').all().map(row=>row.project_id),[2,3]);
+ assert.equal(sql.prepare('SELECT COUNT(*) n FROM flight_schedules WHERE asset_id=700').get().n,2);
+ assert.equal(sql.prepare('SELECT last_notified_at FROM flight_schedules WHERE id=2').get().last_notified_at,now);
+ for(const table of ['issue_tasks','validation_assignments','notification_audit','notification_jobs'])assert.equal(sql.prepare(`SELECT asset_id FROM ${table}`).get().asset_id,700,table);
+ for(const table of ['actual_costs','bookings'])assert.equal(sql.prepare(`SELECT inventory_id FROM ${table}`).get().inventory_id,keep,table);
+ assert.deepEqual(JSON.parse(sql.prepare('SELECT asset_ids FROM project_campaigns').get().asset_ids),[keep]);
+ assert.deepEqual(JSON.parse(sql.prepare('SELECT excluded_assets FROM report_share_variants').get().excluded_assets),[keep]);
+ assert.deepEqual(JSON.parse(sql.prepare('SELECT data FROM campaign_plans').get().data).shortlist,[keep]);
+ assert.deepEqual(JSON.parse(sql.prepare('SELECT data FROM plans').get().data).shortlist,[700]);
+ assert.equal(sql.prepare('SELECT original_asset_id FROM billboard_merge_activity_origins').get().original_asset_id,701);
+ assert.equal((await registerAuditDetail(db,admin,keep)).archivedSchedules[0].status,'deflighted');
+ assert.equal((await billboardFlightHistory(db,admin,keep,2)).changes[0].status,'flighted');
+ assert.equal((await registerAudit(db,admin,{state:'merged'})).pairs[0].decision.keepId,keep);
+});
+
+test('merge preview identifies conflicting active flight schedules without changing inventory',async t=>{
+ const {db,sql,add}=await mergeFixture(t);
+ const first=add(board({id:901}));
+ const second=add(board({id:902,lng:39.21001}));
+ const review=await decideRegisterMatch(db,admin,{leftId:first,rightId:second,version:0,decision:'approved'});
+ sql.exec(`INSERT INTO flight_schedules(id,project_id,asset_id,stage,flight_status,start_at,end_at,updated_at)
+ VALUES(1,1,901,'flighted','flighted',100,200,300),(2,1,902,'flighted','flighted',100,250,400)`);
+ const selection={leftId:first,rightId:second,version:review.version,keepId:first};
+ const preview=await previewRegisterMerge(db,admin,selection);
+ assert.match(preview.blockers[0],/Conflicting active flight/);
+ await assert.rejects(mergeRegisterMatch(db,admin,{...selection,confirmation:`MERGE ${first}`,fingerprint:preview.fingerprint,requestId:crypto.randomUUID()}),/Conflicting active flight/);
+ assert.equal(sql.prepare('SELECT COUNT(*) n FROM inventory').get().n,2);
+ assert.equal(sql.prepare('SELECT COUNT(*) n FROM billboard_merge_archive').get().n,0);
 });

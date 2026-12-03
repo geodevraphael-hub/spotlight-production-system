@@ -1,4 +1,5 @@
 import {validCoordinates} from './operations-rules.mjs';
+import {mergeError,requireRegisterAdmin,reviewIds,reviewKey,readArchivedBillboardSchedules} from './register-review-store.mjs';
 
 const clean=value=>String(value??'').normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
 const missing=new Set(['','unknown','none','not recorded','unassigned','unspecified area','n a','na']);
@@ -138,14 +139,65 @@ export async function registerAudit(db,user,options={}){
  }
  let scan;
  try{scan=await data.value;}catch(error){if(cache.get(db)===data)cache.delete(db);throw error;}
+ const decisions=(await db.prepare(`SELECT r.*,COALESCE(a.canonical_id,r.keep_id) canonical_id
+  FROM register_match_reviews r LEFT JOIN billboard_merge_archive a ON a.retired_id=r.keep_id
+  ORDER BY r.reviewed_at DESC,r.left_id,r.right_id`).all()).results;
+ const byPair=new Map(decisions.map(decision=>[reviewKey(decision.left_id,decision.right_id),decision]));
+ const statusCounts={pending:0,approved:0,dismissed:0,merged:0};
+ const stateOf=record=>record?.state||'pending';
+ const decisionOf=record=>record?{state:record.state,version:record.version,at:record.reviewed_at,keepId:record.canonical_id,mergedAt:record.merged_at}:{state:'pending',version:0};
+ const status=['pending','approved','dismissed','merged'].includes(options.state)?options.state:'pending';
+ const entries=scan.pairs.map(({left,right,tier,reason,meters})=>({tier,reason,meters,left:scan.rows.get(left),right:scan.rows.get(right),decision:decisionOf(byPair.get(reviewKey(left,right)))}));
+ const indexed=new Set(entries.map(pair=>reviewKey(pair.left.id,pair.right.id)));
+ for(const decision of decisions){
+  if(decision.state==='pending'||indexed.has(reviewKey(decision.left_id,decision.right_id)))continue;
+  if(decision.state!=='merged'&&(!scan.rows.has(decision.left_id)||!scan.rows.has(decision.right_id)))continue;
+  const sample=JSON.parse(decision.sample);
+  entries.push({...sample,left:scan.rows.get(decision.left_id)||sample.left,right:scan.rows.get(decision.right_id)||sample.right,decision:decisionOf(decision)});
+ }
+ for(const pair of entries)statusCounts[stateOf(pair.decision)]++;
+ const byState=entries.filter(pair=>pair.decision.state===status);
  const tiersCount=Object.fromEntries(tiers.map(tier=>[tier,0]));
- for(const pair of scan.pairs)tiersCount[pair.tier]++;
+ for(const pair of byState)tiersCount[pair.tier]++;
  const tier=tiers.includes(options.tier)?options.tier:'';
  const words=clean(String(options.query||'').slice(0,100)).split(' ').filter(Boolean);
- const filtered=scan.pairs.filter(pair=>(!tier||tier===pair.tier)&&(!words.length||words.every(word=>scan.search.get(pair.left).includes(word)||scan.search.get(pair.right).includes(word))));
+ const searchRecord=row=>scan.search.get(row.id)||clean([row.id,row.street,row.vendor,row.district,row.region,row.registrationNumber,row.projects?.map(project=>project.name).join(' ')].join(' '));
+ const filtered=byState.filter(pair=>(!tier||tier===pair.tier)&&(!words.length||words.every(word=>searchRecord(pair.left).includes(word)||searchRecord(pair.right).includes(word))));
  const pageSize=20,pageCount=Math.max(1,Math.ceil(filtered.length/pageSize)),page=bound(options.page,pageCount-1);
- return {generatedAt:data.started,scanned:scan.scanned,flaggedRecords:scan.flaggedRecords,unlocated:scan.unlocated,totalPairs:scan.pairs.length,tiersCount,page,pageCount,filtered:filtered.length,
-  pairs:filtered.slice(page*pageSize,(page+1)*pageSize).map(({left,right,tier,reason,meters})=>({tier,reason,meters,left:scan.rows.get(left),right:scan.rows.get(right)}))};
+ return {generatedAt:data.started,scanned:scan.scanned,flaggedRecords:scan.flaggedRecords,unlocated:scan.unlocated,totalPairs:byState.length,statusCounts,tiersCount,page,pageCount,filtered:filtered.length,
+  pairs:filtered.slice(page*pageSize,(page+1)*pageSize)};
+}
+
+export async function currentRegisterPair(db,left,right){
+ const {results}=await db.prepare(`SELECT ${fields} FROM inventory i WHERE i.id IN (?,?) ORDER BY i.id`).bind(left,right).all();
+ if(results.length!==2)mergeError('One of these records is no longer in the active register. Rescan before continuing.',409);
+ const candidate=compareRegisterRecords(results).pairs[0];
+ if(!candidate)return null;
+ const projects=(await db.prepare(`SELECT inventoryId,projectId,name FROM (${memberships}) WHERE inventoryId IN (?,?) ORDER BY name`).bind(left,right).all()).results;
+ const make=row=>({...summary(row),projects:projects.filter(p=>p.inventoryId===row.id).map(p=>({id:p.projectId,name:p.name}))});
+ return {tier:candidate.tier,reason:candidate.reason,meters:candidate.meters,left:make(results[0]),right:make(results[1])};
+}
+
+export async function decideRegisterMatch(db,user,body){
+ requireRegisterAdmin(user);
+ const ids=reviewIds(body),[left,right]=ids;
+ const version=body.version;
+ if(!Number.isSafeInteger(version)||version<0||!['approved','dismissed','pending'].includes(body.decision))mergeError('Choose a valid review decision.');
+ const current=await db.prepare('SELECT * FROM register_match_reviews WHERE left_id=? AND right_id=?').bind(...ids).first();
+ if(current?.state==='merged'||version!==(current?.version||0))mergeError('This review changed. Reload the list before continuing.',409);
+ const pair=await currentRegisterPair(db,left,right);
+ if(!pair&&(!current||body.decision==='approved'))mergeError('These records no longer match the scan. Refresh the register first.',409);
+ if(body.decision==='pending'&&!current)mergeError('This match has not been reviewed.',409);
+ const now=Date.now();
+ const assert=db.prepare("SELECT CASE WHEN COALESCE((SELECT version FROM register_match_reviews WHERE left_id=? AND right_id=?),0)=? AND (SELECT COUNT(*) FROM inventory WHERE id IN (?,?))=2 THEN 1 ELSE json('Review changed') END").bind(left,right,version,left,right);
+ const decision=body.decision;
+ const write=db.prepare(`INSERT INTO register_match_reviews(left_id,right_id,state,version,reviewed_by,reviewed_at,sample) VALUES(?,?,?,?,?,?,?)
+   ON CONFLICT(left_id,right_id) DO UPDATE SET state=excluded.state,version=excluded.version,reviewed_by=excluded.reviewed_by,reviewed_at=excluded.reviewed_at,sample=excluded.sample`)
+   .bind(left,right,decision,version+1,user.id,now,pair?JSON.stringify(pair):current.sample);
+ try{
+  await db.batch([assert,write,db.prepare('INSERT INTO register_review_events(left_id,right_id,action,actor_id,created_at) VALUES(?,?,?,?,?)').bind(left,right,decision,user.id,now)]);
+ }catch{mergeError('The review changed before saving. Reload the register and try again.',409);}
+ return {ok:true,state:decision,version:version+1};
 }
 
 export async function registerAuditDetail(db,user,inventoryId){
@@ -157,10 +209,15 @@ export async function registerAuditDetail(db,user,inventoryId){
   db.prepare(`SELECT DISTINCT a.project_id AS projectId,COALESCE(p.name,json_extract(a.detail,'$.before.projectName'),json_extract(a.detail,'$.after.projectName'),'Archived project #'||a.project_id) name
    FROM asset_activity a LEFT JOIN projects p ON p.id=a.project_id
    WHERE a.asset_id=? AND json_valid(a.detail) AND json_extract(a.detail,'$.entity')='inventory_projects'
-   AND (json_extract(a.detail,'$.before.inventoryId')=? OR json_extract(a.detail,'$.after.inventoryId')=?)`).bind(row.assetId,inventoryId,inventoryId).all(),
+   AND COALESCE(json_extract(a.detail,'$.before.inventoryId'),json_extract(a.detail,'$.after.inventoryId'))
+    IN (SELECT ? UNION SELECT retired_id FROM billboard_merge_archive WHERE canonical_id=?)`).bind(row.assetId,inventoryId,inventoryId).all(),
  ]);
  const projects=new Map(current.results.map(p=>[p.projectId,{...p,current:true}]));
  for(const p of assignments.results)if(!projects.has(p.projectId))projects.set(p.projectId,{...p,current:false});
+ const historicSchedules=await db.prepare(`SELECT DISTINCT f.project_id projectId,COALESCE(p.name,'Archived project #'||f.project_id) name
+  FROM flight_schedules f LEFT JOIN projects p ON p.id=f.project_id WHERE f.asset_id=?
+  AND EXISTS(SELECT 1 FROM billboard_merge_archive WHERE canonical_id=?)`).bind(row.assetId,inventoryId).all();
+ for(const p of historicSchedules.results)if(!projects.has(p.projectId))projects.set(p.projectId,{...p,current:false});
  if(row.assetId===null||!projects.size)return {record:summary(row),projects:[...projects.values()],schedules:[],events:[],ambiguous:[]};
  // Flight history is keyed by the legacy asset ID. Never attribute it when another physical
  // register row used that same ID on the same project, even if one row was later removed.
@@ -170,11 +227,12 @@ export async function registerAuditDetail(db,user,inventoryId){
    WHERE i.id<>? AND CAST(json_extract(i.data,'$.id') AS INTEGER)=?
    UNION SELECT project_id FROM asset_activity WHERE asset_id=? AND json_valid(detail)
     AND json_extract(detail,'$.entity')='inventory_projects'
-    AND COALESCE(json_extract(detail,'$.before.inventoryId'),json_extract(detail,'$.after.inventoryId'),?)<>?
-  ) p WHERE p.projectId IN (SELECT value FROM json_each(?))`).bind(inventoryId,row.assetId,row.assetId,inventoryId,inventoryId,ids).all();
+    AND COALESCE(json_extract(detail,'$.before.inventoryId'),json_extract(detail,'$.after.inventoryId'),?)
+      NOT IN (SELECT ? UNION SELECT retired_id FROM billboard_merge_archive WHERE canonical_id=?)
+  ) p WHERE p.projectId IN (SELECT value FROM json_each(?))`).bind(inventoryId,row.assetId,row.assetId,inventoryId,inventoryId,inventoryId,ids).all();
  const ambiguous=collisions.results.map(p=>p.projectId);
  const safe=JSON.stringify([...projects.keys()].filter(id=>!ambiguous.includes(id)));
- const [schedule,history]=await Promise.all([
+ const [schedule,history,archivedSchedules]=await Promise.all([
   db.prepare(`SELECT project_id projectId,flight_status status,start_at startAt,end_at endAt,updated_at updatedAt
    FROM flight_schedules WHERE asset_id=? AND project_id IN (SELECT value FROM json_each(?)) ORDER BY updated_at DESC`).bind(row.assetId,safe).all(),
   db.prepare(`SELECT id,project_id projectId,created_at recordedAt,event,
@@ -186,7 +244,8 @@ export async function registerAuditDetail(db,user,inventoryId){
     AND (json_extract(detail,'$.before.status') IN ('flighted','expired','deflighted') OR json_extract(detail,'$.after.status') IN ('flighted','expired','deflighted'))
     AND json_extract(detail,'$.before.status') IS NOT json_extract(detail,'$.after.status')
     ORDER BY recordedAt DESC,id DESC LIMIT 101`).bind(row.assetId,safe).all(),
+  readArchivedBillboardSchedules(db,user,inventoryId),
  ]);
  return {record:summary(row),projects:[...projects.values()],schedules:schedule.results,events:history.results.slice(0,100),
-  moreEvents:history.results.length>100,ambiguous};
+  moreEvents:history.results.length>100,ambiguous,archivedSchedules};
 }

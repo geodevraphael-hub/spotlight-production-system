@@ -1,4 +1,5 @@
 import {inventoryMemberships,projectInventoryIds} from './project-inventory.mjs';
+import {readArchivedBillboardSchedules} from './register-review-store.mjs';
 
 const flightMembership=`(COALESCE(json_extract(i.data,'$.projectId'),1)=f.project_id
  OR EXISTS(SELECT 1 FROM inventory_projects ip WHERE ip.inventory_id=i.id AND ip.project_id=f.project_id))`;
@@ -22,9 +23,19 @@ export async function billboardFlightHistory(db,user,inventoryId,projectId){
   (COALESCE(json_extract(i.data,'$.projectId'),1)=p.id OR EXISTS(SELECT 1 FROM inventory_projects ip WHERE ip.inventory_id=i.id AND ip.project_id=p.id)))`)
  .bind(inventoryId,projectId,projectId,projectId,projectId,projectId,user.role,user.id,user.id).first();
  if(!allowed)return null;
- const args=[inventoryId,user.role,user.id,user.id,allowed.assetId];
- const members=`WITH permitted AS (SELECT p.id,p.name FROM projects p JOIN (${inventoryMemberships}) ip ON p.id=ip.project_id WHERE ip.inventory_id=? AND ${access})`;
- const [schedules,changes,external]=await Promise.all([
+ const args=[inventoryId,inventoryId,allowed.assetId,allowed.assetId,inventoryId,inventoryId,user.role,user.id,user.id,allowed.assetId];
+ const members=`WITH retired AS (SELECT retired_id FROM billboard_merge_archive WHERE canonical_id=?),
+  associated AS (
+   SELECT project_id FROM (${inventoryMemberships}) WHERE inventory_id=?
+   UNION SELECT project_id FROM flight_schedules WHERE asset_id=? AND EXISTS(SELECT 1 FROM retired)
+   UNION SELECT a.project_id FROM asset_activity a WHERE a.asset_id=? AND json_valid(a.detail)
+    AND json_extract(a.detail,'$.entity')='inventory_projects'
+    AND COALESCE(json_extract(a.detail,'$.before.inventoryId'),json_extract(a.detail,'$.after.inventoryId'))
+      IN (SELECT ? UNION SELECT retired_id FROM retired)
+    AND EXISTS(SELECT 1 FROM billboard_merge_archive WHERE canonical_id=?)
+  ),
+  permitted AS (SELECT p.id,p.name FROM projects p JOIN associated a ON p.id=a.project_id WHERE ${access})`;
+ const [schedules,changes,external,archivedSchedules]=await Promise.all([
   db.prepare(`${members} SELECT p.name AS project,f.flight_status status,f.start_at startAt,f.end_at endAt FROM flight_schedules f JOIN permitted p ON p.id=f.project_id WHERE f.asset_id=? ORDER BY f.updated_at DESC`).bind(...args).all(),
   db.prepare(`${members} SELECT p.name AS project,a.created_at recordedAt,
    json_extract(a.detail,'$.before.status') previousStatus,json_extract(a.detail,'$.after.status') status,
@@ -36,6 +47,7 @@ export async function billboardFlightHistory(db,user,inventoryId,projectId){
    AND (json_extract(a.detail,'$.after.status') IN ('flighted','expired','deflighted') OR json_extract(a.detail,'$.before.status') IN ('flighted','expired'))
    ORDER BY a.created_at DESC,a.id DESC LIMIT 50`).bind(...args).all(),
   otherActiveFlights(db,projectId,Date.now(),[inventoryId]),
+  readArchivedBillboardSchedules(db,user,inventoryId),
  ]);
- return {schedules:schedules.results,changes:changes.results,activeElsewhere:projectId>0&&external.has(inventoryId)};
+ return {schedules:schedules.results,changes:changes.results,activeElsewhere:projectId>0&&external.has(inventoryId),...(archivedSchedules.length?{archivedSchedules}:{})};
 }

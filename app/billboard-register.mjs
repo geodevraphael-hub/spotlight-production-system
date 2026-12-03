@@ -2,6 +2,7 @@ import {distance} from './campaign-road.mjs';
 import {validCoordinates} from './operations-rules.mjs';
 import {projectInventoryIds} from './project-inventory.mjs';
 import {otherActiveFlights} from './flight-occupancy.mjs';
+import {registerReviewSchema} from './register-review-store.mjs';
 
 const normalize=value=>String(value??'').normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
 const vendor=asset=>normalize(asset.vendor||asset.owner).replace(/\s+(limited|ltd|company|co)$/,'');
@@ -66,6 +67,7 @@ export async function setupBillboardRegister(db){
   ...['INSERT','UPDATE','DELETE'].map(event=>db.prepare(`CREATE TRIGGER IF NOT EXISTS billboard_register_${event.toLowerCase()} AFTER ${event} ON inventory BEGIN UPDATE billboard_register_revision SET version=version+1 WHERE id=1; END`)),
   db.prepare('CREATE TABLE IF NOT EXISTS project_billboard_imports(id INTEGER PRIMARY KEY,project_id INTEGER NOT NULL,inventory_id INTEGER NOT NULL,imported_by INTEGER NOT NULL,imported_at INTEGER NOT NULL,data TEXT NOT NULL)'),
   db.prepare('CREATE INDEX IF NOT EXISTS idx_billboard_import_project_inventory ON project_billboard_imports(project_id,inventory_id,imported_at)'),
+  ...registerReviewSchema(db),
  ]);
 }
 function classify(items,master,selected,active){

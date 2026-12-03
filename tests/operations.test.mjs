@@ -8,6 +8,7 @@ import {initializeOnce} from '../app/initialize-once.mjs';
 import {parseSmsAcknowledgement} from '../app/sms-provider.mjs';
 import {operationsData,activityDetails,activityChanges} from '../app/operations-view.mjs';
 import {auditedDatabase,installActivityAudit} from '../app/activity-audit.mjs';
+import {registerReviewSchema} from '../app/register-review-store.mjs';
 import {historyWorkbook} from '../app/history-report.mjs';
 import {assignCentralInventory} from '../app/central-assignment.mjs';
 import {removeProjectInventory} from '../app/project-removal.mjs';
@@ -468,6 +469,7 @@ test('new field assignments, corrections, bookings and costs have before/after a
 });
 
 test('authenticated main API writes record the editor for inventory, flight and field validation',async()=>{
+  await wrapper.batch(registerReviewSchema(wrapper));
   const handler=routeSource.slice(routeSource.indexOf('export async function POST(request: Request)'),routeSource.indexOf('export async function DELETE(request: Request)'));
   const prefix=`import {restoreInventoryImages} from ${JSON.stringify(new URL('../app/inventory-images.mjs',import.meta.url).href)};
     import {readDictionaries,mutateDictionary} from ${JSON.stringify(new URL('../app/dictionary-store.mjs',import.meta.url).href)};

@@ -4,14 +4,15 @@ import {locationProgress} from '../../location-progress.mjs';
 import {after} from 'next/server';
 import {readDictionaries,mutateDictionary} from '../../dictionary-store.mjs';
 import { env } from "cloudflare:workers";
-import {sharedReport} from '../../report-store.mjs';
+import {sharedReport,setupReports} from '../../report-store.mjs';
 import {assignPoleGps,submitPoleGps} from '../../pole-verification.mjs';
 import {populateLocations} from '../../automatic-location.mjs';
 import { auditedDatabase } from '../../activity-audit.mjs';
 import { setupOperations, enqueue, deliverJobs, type DeliveryContext } from '../../operations-store';
 import { validCoordinates, dayKey } from '../../operations-rules.mjs';
 import {setupBillboardRegister,registerProjectImport,billboardRegisterQuality} from '../../billboard-register.mjs';
-import {registerAudit,registerAuditDetail} from '../../register-audit.mjs';
+import {registerAudit,registerAuditDetail,decideRegisterMatch} from '../../register-audit.mjs';
+import {previewRegisterMerge,mergeRegisterMatch} from '../../register-merge.mjs';
 import {projectDates,projectDatesTable,insertProjectDates,updateProjectDates} from '../../project-dates.mjs';
 import {otherActiveFlights,billboardFlightHistory} from '../../flight-occupancy.mjs';
 import {validRequestOrigin} from '../../request-origin.mjs';
@@ -449,6 +450,7 @@ const setup = initializeOnce(async () => {
   await setupLocationEvidence(db);
   await db.prepare(projectDatesTable).run();
   await setupBillboardRegister(db);
+  await setupReports(db);
   const count = await db.prepare("SELECT COUNT(*) AS total FROM users").first<{ total: number }>();
   if (!count?.total) {
     const salt = crypto.randomUUID();
@@ -1138,7 +1140,7 @@ export async function GET(request: Request) {
     try{
       if(action==="register-audit"){
         return json(await registerAudit(env.DB,user,{
-          page:url.searchParams.get('page'),tier:url.searchParams.get('tier'),query:url.searchParams.get('q'),fresh:url.searchParams.get('fresh')==='1',
+          page:url.searchParams.get('page'),tier:url.searchParams.get('tier'),state:url.searchParams.get('state'),query:url.searchParams.get('q'),fresh:url.searchParams.get('fresh')==='1',
         }),200,{'Cache-Control':'private, no-store'});
       }
       const id=Number(url.searchParams.get('id'));
@@ -1538,6 +1540,19 @@ export async function POST(request: Request) {
   const user = await currentUser(request);
   if (!user) return json({ error: "Unauthorized" }, 401);
   const db = auditedDatabase(env.DB,user);
+  if(action==="register-review-decision"||action==="register-merge-preview"||action==="register-merge-confirm"){
+    if(user.role!=="admin")return json({error:"Only administrators can review or merge billboards."},403);
+    if(!validRequestOrigin(request))return json({error:"Invalid request origin."},403);
+    try{
+      const result=action==="register-review-decision"?await decideRegisterMatch(db,user,body)
+        :action==="register-merge-preview"?await previewRegisterMerge(env.DB,user,body)
+        :await mergeRegisterMatch(db,user,body);
+      return json(result,200,{'Cache-Control':'private, no-store'});
+    }catch(error:any){
+      if(!error?.status)console.error('Register workflow failed:',error instanceof Error?error.message:'Unknown error');
+      return json({error:error?.status?error.message:"The register operation could not be completed. Reload the review and try again."},error?.status||500);
+    }
+  }
   if (action === "shared-lamppost-photo") {
     if (!['admin','creator'].includes(user.role)) return json({error:'Forbidden'},403);
     const projectId=Number(body.projectId),requestId=String(body.requestId||'');
@@ -1698,6 +1713,9 @@ export async function POST(request: Request) {
         WHERE ${Number.isSafeInteger(item.inventoryDbId)?'i.id=?':'i.source_id=?'} AND (ip.project_id IS NOT NULL OR COALESCE(json_extract(i.data,'$.projectId'),1)=?)
         LIMIT 1
       `).bind(projectId, Number.isSafeInteger(item.inventoryDbId)?item.inventoryDbId:sourceId, projectId).first<{ id: number;data:string }>();
+      if(!exists&&(Number.isSafeInteger(item.inventoryDbId)||sourceId&&await env.DB.prepare('SELECT 1 FROM billboard_merge_archive WHERE retired_asset_id=?').bind(sourceId).first())){
+        return json({error:"This billboard was removed, merged, or is no longer in the project. Refresh inventory before saving."},409);
+      }
       try{item=restoreInventoryImages(item,exists?JSON.parse(exists.data):null,exists?.id??0);}catch(error:any){return json({error:error.message},error.status||400);}
       let inventoryId = exists?.id ?? 0;
       if (!exists) {
