@@ -11,6 +11,7 @@ import { auditedDatabase } from '../../activity-audit.mjs';
 import { setupOperations, enqueue, deliverJobs, type DeliveryContext } from '../../operations-store';
 import { validCoordinates, dayKey } from '../../operations-rules.mjs';
 import {setupBillboardRegister,registerProjectImport,billboardRegisterQuality} from '../../billboard-register.mjs';
+import {registerAudit,registerAuditDetail} from '../../register-audit.mjs';
 import {projectDates,projectDatesTable,insertProjectDates,updateProjectDates} from '../../project-dates.mjs';
 import {otherActiveFlights,billboardFlightHistory} from '../../flight-occupancy.mjs';
 import {validRequestOrigin} from '../../request-origin.mjs';
@@ -1132,6 +1133,23 @@ export async function GET(request: Request) {
   const user = await currentUser(request);
   if (!user) return json({ error: "Unauthorized" }, 401);
   if (action === "me") return json({ user });
+  if(action==="register-audit"||action==="register-audit-detail"){
+    if(user.role!=="admin")return json({error:"Only administrators can review the central register."},403);
+    try{
+      if(action==="register-audit"){
+        return json(await registerAudit(env.DB,user,{
+          page:url.searchParams.get('page'),tier:url.searchParams.get('tier'),query:url.searchParams.get('q'),fresh:url.searchParams.get('fresh')==='1',
+        }),200,{'Cache-Control':'private, no-store'});
+      }
+      const id=Number(url.searchParams.get('id'));
+      if(!Number.isSafeInteger(id)||id<1)return json({error:"Choose a billboard record."},400);
+      const details=await registerAuditDetail(env.DB,user,id);
+      return details?json(details,200,{'Cache-Control':'private, no-store'}):json({error:"This record is no longer available."},404);
+    }catch(error){
+      console.error('Register audit could not be read:',error instanceof Error?error.message:'Unknown error');
+      return json({error:"The register review could not be loaded. Try again."},500);
+    }
+  }
   if(action==="billboard-register-quality"){
     if(user.role!=="admin")return json({error:"Only administrators can check the central register."},403);
     try{return json(await billboardRegisterQuality(env.DB));}

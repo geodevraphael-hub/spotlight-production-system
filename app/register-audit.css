@@ -1,0 +1,51 @@
+.register-scan-summary{display:flex;flex-wrap:wrap;gap:6px 24px;padding:13px 16px;border-block:1px solid #dce5df;background:#f2f6f3;color:#314c40}
+.register-scan-summary>span:last-child{margin-left:auto;color:#54665e}
+.register-audit-filters{display:flex;align-items:end;gap:10px;flex-wrap:wrap;margin-top:16px}
+.register-audit-filters label{display:grid;gap:4px;color:#314c40}
+.register-audit-filters input,.register-audit-filters select{font:inherit;color:#19352d;background:#fff;border:1px solid #bfcfc6;padding:8px 10px;min-height:36px;min-width:0}
+.register-audit-filters input{width:min(310px,68vw)}
+.register-explainer{color:#54665e;font-size:.9rem;margin:12px 0}
+.register-audit-table{overflow:auto;overscroll-behavior-inline:contain}
+.register-audit-table table{width:100%;border-collapse:collapse;min-width:700px}
+.register-audit-table th,.register-audit-table td{text-align:left;vertical-align:top;padding:11px 12px;border-bottom:1px solid #dce5df}
+.register-audit-table th{background:#f2f6f3;font-weight:650}
+.register-audit-table th:nth-child(1),.register-audit-table th:nth-child(2){width:32%}
+.register-audit-table td:last-child{width:1%;white-space:nowrap}
+.register-audit-table td p{margin:5px 0;color:#425950}
+.register-audit-table tr[data-selected=true]{background:#f1f8f4}
+.register-audit-table tr[data-selected=true] button svg{rotate:180deg}
+.register-pair-record{display:grid;gap:3px;overflow-wrap:anywhere}
+.register-pair-record small,.register-audit-table td small{color:#54665e}
+.register-tier{display:inline-block;padding:3px 7px;background:#eeeae2;color:#654b24;font-size:.85rem;font-weight:650}
+.register-tier[data-tier=strong]{background:#e3f1e9;color:#225741}
+.register-tier[data-tier=conflict],.register-warning{background:#fff1d8;color:#73521c}
+.register-audit-pagination{display:flex;gap:10px;align-items:center;justify-content:flex-end;padding-top:12px;flex-wrap:wrap}
+.register-audit-pagination span{margin-right:auto;color:#435b4e}
+.register-comparison{white-space:normal;padding:4px 0 9px}
+.register-dossiers{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:10px}
+.register-dossier{border:1px solid #d0dfd6;background:#fff;min-width:0}
+.register-dossier header,.register-dossier dl,.register-history{padding:11px 14px;margin:0}
+.register-dossier header{background:#f2f6f3;padding-block:11px}
+.register-dossier header p,.register-dossier h3,.register-dossier h4{margin:0}
+.register-dossier h3{overflow-wrap:anywhere}
+.register-dossier dl>div{display:grid;grid-template-columns:6.5rem minmax(0,1fr);gap:8px;padding:4px 0}
+.register-dossier dt{color:#54665e}
+.register-dossier dd{margin:0;overflow-wrap:anywhere}
+.register-dossier dd a{display:inline-flex;gap:4px;align-items:center;color:#08745b}
+.register-history{border-top:1px solid #dce5df}
+.register-history ul{padding:0;list-style:none;margin:8px 0 0}
+.register-history li{display:flex;gap:6px 9px;flex-wrap:wrap;justify-content:space-between;border-bottom:1px solid #e5ede8;padding:6px 0}
+.register-history .register-warning{padding:6px 8px}
+.register-flight-schedules>div{display:grid;gap:3px;padding:8px 0}
+.register-history details>summary{cursor:pointer;margin-top:8px;color:#0a6b51}
+@media(max-width:760px){
+ .register-scan-summary>span:last-child{margin-left:0}
+ .register-audit-table table{min-width:0}
+ .register-audit-table :is(thead,tbody,tr){display:block}
+ .register-audit-table thead{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}
+ .register-audit-table tr{display:grid;grid-template-columns:1fr 1fr;gap:0;border-bottom:1px solid #dce5df}
+ .register-audit-table td{display:block;padding:8px 6px;border:0}
+ .register-audit-table td:last-child{width:auto;text-align:right}
+ .register-audit-table td[colspan]{grid-column:1/-1;text-align:left}
+ .register-dossiers{grid-template-columns:minmax(0,1fr)}
+}

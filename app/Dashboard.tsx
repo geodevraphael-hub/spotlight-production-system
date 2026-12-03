@@ -1,9 +1,10 @@
 "use client";
 import SearchSelect from './SearchSelect';
-import {useEffect,useState} from 'react';
+import {lazy,Suspense,useEffect,useState} from 'react';
 import {ArrowUpRight,RefreshCw,Clock3,MapPin,ClipboardList,Plus} from 'lucide-react';
 import './dashboard.css';
 import Campaigns from './Campaigns';
+const RegisterAudit=lazy(()=>import('./RegisterAudit'));
 const number=(n:number)=>Number(n||0).toLocaleString('en-GB');
 const date=(n:number)=>new Date(n).toLocaleDateString('en-GB',{timeZone:'Africa/Nairobi',day:'numeric',month:'short',year:'numeric'});
 const time=(n:number)=>new Date(n).toLocaleString('en-GB',{timeZone:'Africa/Nairobi',day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'});
@@ -14,7 +15,6 @@ export default function Dashboard({projectId,projects,onProject,onNavigate,onDat
  const [result,setResult]=useState<any>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[revision,setRevision]=useState(0);
  const [horizon,setHorizon]=useState(7),[editDates,setEditDates]=useState(false),[savingDates,setSavingDates]=useState(false),[dateError,setDateError]=useState('');
  const [occupiedOpen,setOccupiedOpen]=useState(false);
- const [quality,setQuality]=useState<any>(null),[qualityBusy,setQualityBusy]=useState(false),[qualityError,setQualityError]=useState('');
  useEffect(()=>{setEditDates(false);setDateError('');setOccupiedOpen(false);},[projectId]);
  useEffect(()=>{
   const controller=new AbortController();setBusy(true);setError('');
@@ -61,11 +61,7 @@ export default function Dashboard({projectId,projects,onProject,onNavigate,onDat
   {!data?<div className="sd-empty">{busy?'Loading billboard counts…':'No dashboard snapshot is available yet.'}</div>:projectId===0?<>
    <section className="sd-panel"><header><div><h2>Inventory breakdown</h2><p>Pick a project above to see its campaigns, scheduled flighting and occupied billboards.</p></div></header>
     <div className="sd-bars">{data.types.map((row:any)=><div key={row.id} className="sd-bar"><span>{row.label}</span><strong>{number(row.boards)}</strong><div><i style={{width:`${data.total?row.boards/data.total*100:0}%`}}/></div></div>)}</div></section>
-   {user?.role==='admin'&&<section className="sd-panel"><header><div><h2>Register data quality</h2><p>Check older imports for possible duplicate records and missing GPS. No records are changed.</p></div><button disabled={qualityBusy} onClick={async()=>{setQualityBusy(true);setQualityError('');try{const response=await fetch('/api/app?action=billboard-register-quality');const body=await response.json();if(!response.ok)throw Error(body.error||'Register check failed.');setQuality(body);}catch(e:any){setQualityError(e.message);}finally{setQualityBusy(false);}}}>{qualityBusy?'Checking…':quality?'Run again':'Check register'}</button></header>
-    {qualityError&&<p role="alert">{qualityError}</p>}{quality&&<><p role="status">{number(quality.flagged)} possible duplicate records · {number(quality.unlocated)} without valid GPS</p>
-     {quality.examples.length>0&&<div className="sd-table-scroll" tabIndex={0} aria-label="Possible duplicates"><table><thead><tr><th>Billboard record</th><th>Possible match</th><th>Flagged because</th></tr></thead><tbody>{quality.examples.map((item:any)=><tr key={item.id}><td>{item.name} <small>#{item.id} · {item.vendor||'Vendor not recorded'}</small></td><td>{item.otherName} <small>#{item.otherId}</small></td><td>{item.reason}</td></tr>)}</tbody></table></div>}
-     {quality.flagged>quality.examples.length&&<p className="sd-muted">Showing the first {quality.examples.length} flagged records.</p>}</>}
-   </section>}
+   {user?.role==='admin'&&<Suspense fallback={<p role="status" className="sd-empty">Loading duplicate review…</p>}><RegisterAudit/></Suspense>}
   </>:<>
    <div className="sd-primary">
     <section className="sd-panel"><header><div><h2>Flight status</h2><p>One status per billboard in this project.</p></div><button onClick={()=>onNavigate('flighting')}>Manage flighting<ArrowUpRight size={14}/></button></header>
