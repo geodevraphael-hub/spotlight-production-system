@@ -16,6 +16,7 @@ import {previewRegisterMerge,mergeRegisterMatch} from '../../register-merge.mjs'
 import {faceVerificationSchema,adminFaceVerification,assignFaceVerification,cancelFaceVerification,fieldFaceVerifications,submitFaceVerification,faceVerificationPhoto} from '../../face-verification.mjs';
 import {projectDates,projectDatesTable,insertProjectDates,updateProjectDates} from '../../project-dates.mjs';
 import {otherActiveFlights,billboardFlightHistory} from '../../flight-occupancy.mjs';
+import {setupProjectTimeline,timelineFields,timelineJoins} from '../../project-timeline.mjs';
 import {validRequestOrigin} from '../../request-origin.mjs';
 import {setupCampaignTools} from '../../campaign-store.mjs';
 import { initializeOnce } from '../../initialize-once.mjs';
@@ -450,6 +451,7 @@ const setup = initializeOnce(async () => {
   }
   await setupLocationEvidence(db);
   await db.prepare(projectDatesTable).run();
+  await setupProjectTimeline(db);
   await setupBillboardRegister(db);
   await db.batch(faceVerificationSchema(db));
   await setupReports(db);
@@ -1208,10 +1210,11 @@ export async function GET(request: Request) {
       // Admins see every project; other roles see only projects they are assigned to.
       const scoped = user.role !== "admin";
       const rowsStmt = env.DB.prepare(`
-        SELECT i.id AS inventory_id,${inventoryData} AS data,p.id AS project_id,p.name AS project_name
+        SELECT i.id AS inventory_id,${inventoryData} AS data,p.id AS project_id,p.name AS project_name,${timelineFields}
         FROM inventory i
         LEFT JOIN projects p ON p.id=COALESCE(json_extract(i.data,'$.projectId'),1)
           OR p.id IN (SELECT ip.project_id FROM inventory_projects ip WHERE ip.inventory_id=i.id)
+        ${timelineJoins}
         ${scoped ? "WHERE p.id IN (SELECT project_id FROM project_users WHERE user_id=?)" : ""}
         ORDER BY p.name,i.id
       `);

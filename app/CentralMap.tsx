@@ -27,7 +27,7 @@ export function CentralProjects({boards,projects,value,onChange,onOpen,loading,f
 export function CentralMemberships({board,onOpen}:any){
  return <section className="central-memberships" aria-label="Billboard projects"><h3>Projects & flight status</h3>
   {!board.memberships?.length?<p>No existing project linked. This record is retained in central inventory.</p>:
-   board.memberships.map((p:any)=><div key={p.id}><span><strong>{p.name}</strong><small>{readable(markerState(p))}{Number(p.flightExpiry)>0?` · End date ${new Date(Number(p.flightExpiry)).toLocaleDateString('en-GB')}`:''}</small></span><button onClick={()=>onOpen(p.id)} aria-label={`Open ${p.name} inventory`}>Open project<ArrowUpRight size={14}/></button></div>)}
+   [...board.memberships].sort((a:any,b:any)=>Number(b.id===board.latestProjectId)-Number(a.id===board.latestProjectId)).map((p:any)=><div key={p.id}><span><strong>{p.name}</strong><small>{p.phase==='in-production'?'In production · ':p.id===board.latestProjectId&&board.memberships.length>1?'Latest linked project · ':''}{readable(markerState(p))}{Number(p.flightExpiry)>0?` · End date ${new Date(Number(p.flightExpiry)).toLocaleDateString('en-GB',{timeZone:'Africa/Nairobi'})}`:''}</small></span><button onClick={()=>onOpen(p.id)} aria-label={`Open ${p.name} inventory`}>Open project<ArrowUpRight size={14}/></button></div>)}
  </section>;
 }
 export function CentralMapContext({name,visible,total,selected,onlySelected,onOnlySelected,onFit,onClear,onAssign,onRemove,loading}:any){

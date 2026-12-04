@@ -5,6 +5,8 @@ import {billboardRegisterQuality,registerProjectImport,setupBillboardRegister} f
 import {billboardFlightHistory,otherActiveFlights} from '../app/flight-occupancy.mjs';
 import {portfolioDashboard} from '../app/dashboard-data.mjs';
 import {projectDates,projectDatesTable,updateProjectDates} from '../app/project-dates.mjs';
+import {setupProjectTimeline,timelineFields,timelineJoins} from '../app/project-timeline.mjs';
+import {centralInventory,centralProjectView} from '../app/central-map.mjs';
 import {compareRegisterRecords,registerAudit,registerAuditDetail,decideRegisterMatch} from '../app/register-audit.mjs';
 import {previewRegisterMerge,mergeRegisterMatch} from '../app/register-merge.mjs';
 import {faceVerificationSchema,adminFaceVerification,assignFaceVerification,cancelFaceVerification,fieldFaceVerifications,submitFaceVerification,faceVerificationPhoto} from '../app/face-verification.mjs';
@@ -23,8 +25,10 @@ async function fixture(t){
  INSERT INTO projects VALUES(1,'Private original campaign',1),(2,'Destination project',2),(3,'Another project',1);
  INSERT INTO project_users VALUES(2,2),(2,7);
  ${projectDatesTable};`);
+ sql.exec('ALTER TABLE projects ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0');
  const db={prepare(query){let args=[];const p={bind(...values){args=values;return p;},async first(){return sql.prepare(query).get(...args)||null;},async all(){return {results:sql.prepare(query).all(...args)};},async run(){const stmt=sql.prepare(query);if(stmt.columns().length)return {results:stmt.all(...args)};const result=stmt.run(...args);return {meta:{changes:Number(result.changes),last_row_id:Number(result.lastInsertRowid)}};}};return p;},async batch(statements){sql.exec('BEGIN');try{const results=[];for(const p of statements)results.push(await p.run());sql.exec('COMMIT');return results;}catch(e){sql.exec('ROLLBACK');throw e;}}};
  await setupBillboardRegister(db);
+ await setupProjectTimeline(db);
  function add(data,projectId=1){
   return Number(sql.prepare('INSERT INTO inventory(source_id,data,latitude,longitude,created_at) VALUES(?,?,?,?,?)')
    .run(data.id,JSON.stringify({...data,projectId}),data.lat,data.lng,Date.now()).lastInsertRowid);
@@ -46,12 +50,46 @@ test('a linked billboard keeps its own identity, original attributes and other-p
  assert.equal(sql.prepare('SELECT count(*) total FROM project_billboard_imports').get().total,1);
  assert.equal((await portfolioDashboard(db,admin)).total,1);
  const visible=await billboardFlightHistory(db,viewer,id,2);
- assert.deepEqual(visible,{schedules:[],changes:[],activeElsewhere:true});
+ assert.deepEqual(visible.schedules,[]);assert.deepEqual(visible.changes,[]);assert.equal(visible.activeElsewhere,true);
+ assert.deepEqual(visible.projectTimeline.map(p=>p.id),[2]);
  sql.prepare('INSERT INTO asset_activity(project_id,asset_id,created_at,detail) VALUES(1,101,?,?)').run(now,JSON.stringify({entity:'flight_schedules',before:{status:'unflighted'},after:{status:'flighted',startAt:now-90000000,endAt:now-5000}}));
  const full=await billboardFlightHistory(db,admin,id,2);
  assert.equal(full.schedules[0].project,'Private original campaign');assert.equal(full.changes[0].previousStatus,'unflighted');
  sql.exec("UPDATE flight_schedules SET flight_status='deflighted'");
  assert.equal((await otherActiveFlights(db,2)).size,0);
+});
+
+test('supplied timelines preserve all active flights, apply only to known projects, and rank the latest linked project',async t=>{
+ const {db,sql,add}=await fixture(t);
+ const created=Date.parse('2026-11-16T08:00:00+03:00'),now=Date.parse('2026-12-04T08:00:00+03:00');
+ const names=[[5,'KZK-OOH-2026'],[24,'EAC BOND ARUSHA'],[25,'LIGI KUU'],[26,'25th EAC ANNIVESARY'],[27,'Samia Kalamu Awards'],[30,'LIGI KUU']];
+ for(const [id,name] of names)sql.prepare('INSERT INTO projects(id,name,created_by,created_at) VALUES(?,?,1,?)').run(id,name,id===27?created:0);
+ await setupProjectTimeline(db);await setupProjectTimeline(db);
+ assert.deepEqual(sql.prepare('SELECT project_id FROM project_flight_windows ORDER BY project_id').all().map(r=>r.project_id),[5,24,25,26,27]);
+ const id=add(board({}),25);
+ sql.prepare('INSERT INTO inventory_projects VALUES(?,?,1,1)').run(id,27);
+ sql.prepare('INSERT INTO inventory_projects VALUES(?,?,1,1)').run(id,5);
+ sql.prepare('INSERT INTO project_users VALUES(27,7)').run();
+ sql.prepare('INSERT INTO flight_schedules VALUES(?,?,?,?,?,?,?)').run(25,101,'flighted','flighted',created,now+86400000,created);
+ sql.prepare('INSERT INTO flight_schedules VALUES(?,?,?,?,?,?,?)').run(27,101,'printing','unflighted',null,null,created);
+ sql.prepare('INSERT INTO asset_activity(project_id,asset_id,created_at,detail) VALUES(26,101,?,?)').run(created,JSON.stringify({entity:'inventory_projects',before:{inventoryId:id}}));
+ const scheduleBefore=sql.prepare('SELECT * FROM flight_schedules ORDER BY project_id').all();
+ const data=await billboardFlightHistory(db,admin,id,27);
+ assert.equal(data.latestProjectId,27);assert.equal(data.activeElsewhere,true);
+ assert.deepEqual(data.projectTimeline.map(r=>[r.id,r.startsOn,r.endsOn,r.phase,r.linked]),[
+  [27,null,null,'in-production',true],[25,'2026-09','2026-10-29','historical',true],
+  [5,'2026-08-02','2026-08-14','historical',true],[26,'2024-11-01','2024-11-10','historical',false],
+ ]);
+ assert.equal(data.projectTimeline.find(r=>r.id===25).flightStatus,'flighted');
+ const limited=await billboardFlightHistory(db,viewer,id,27);
+ assert.deepEqual(limited.projectTimeline.map(p=>p.id),[27]);assert.equal(limited.activeElsewhere,true);
+ const rows=sql.prepare(`SELECT i.id inventory_id,i.data,p.id project_id,p.name project_name,${timelineFields}
+  FROM inventory i JOIN projects p ON p.id IN (5,25,27) ${timelineJoins}`).all();
+ const central=centralInventory(rows,scheduleBefore);
+ assert.equal(central[0].latestProjectId,27);
+ assert.equal(centralProjectView(central,'all',now)[0].flightStatus,'flighted');
+ assert.equal(centralProjectView(central,'27',now)[0].flightStatus,'unflighted');
+ assert.deepEqual(sql.prepare('SELECT * FROM flight_schedules ORDER BY project_id').all(),scheduleBefore);
 });
 
 test('conflicting facing, ambiguous matches and repeated registration demand a review',async t=>{
@@ -265,7 +303,7 @@ async function faceFixture(t){
  const f=await fixture(t);
  f.sql.exec(`CREATE TABLE users(id INTEGER PRIMARY KEY,name TEXT,email TEXT,role TEXT);
   INSERT INTO users VALUES(1,'Review Admin','review@example.test','admin'),(41,'Field One','one@example.test','field_user'),
-  (42,'Field Two','two@example.test','field_user');INSERT INTO projects VALUES(5,'KZK-OOH-2026',1)`);
+  (42,'Field Two','two@example.test','field_user');INSERT INTO projects(id,name,created_by) VALUES(5,'KZK-OOH-2026',1)`);
  await f.db.batch(faceVerificationSchema(f.db));
  return f;
 }

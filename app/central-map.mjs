@@ -1,4 +1,5 @@
 import {markerState} from './map-symbols.mjs';
+import {latestLinkedProject,projectTimelineRow} from './project-timeline.mjs';
 
 // One physical inventory record, with independent flight schedules per membership.
 export function centralInventory(rows,schedules) {
@@ -11,7 +12,7 @@ export function centralInventory(rows,schedules) {
     if(!row.project_name||!row.project_id||board.memberships.some(p=>p.id===Number(row.project_id)))continue;
     const schedule=flights.get(`${row.project_id}:${item.id}`);
     const source=Number(item.projectId??1)===Number(row.project_id);
-    board.memberships.push({id:Number(row.project_id),name:row.project_name,
+    board.memberships.push({...projectTimelineRow(row),
       flightStatus:schedule?.flight_status??(source?item.flightStatus:null)??'unflighted',
       flightStage:schedule?.stage??(source?item.flightStage:null)??'design',
       flightExpiry:schedule?.end_at??(source?item.flightExpiry:null)??'',
@@ -19,16 +20,21 @@ export function centralInventory(rows,schedules) {
       flightDurationDays:schedule?.duration_days??(source?item.flightDurationDays:null)??''});
   }
   return [...records.values()].map(b=>({...b,projectIds:b.memberships.map(p=>p.id),
-    projectNames:b.memberships.map(p=>p.name),projectName:b.memberships.map(p=>p.name).join(' · ')||'Unassigned'}));
+    projectNames:b.memberships.map(p=>p.name),projectName:b.memberships.map(p=>p.name).join(' · ')||'Unassigned',
+    latestProjectId:latestLinkedProject(b.memberships)?.id??null}));
 }
 export function centralProjectView(boards,project='all',now=Date.now(),flightFilter='All flight status') {
   return boards.filter(b=>project==='all'||(project==='unassigned'?!b.memberships?.length:b.memberships?.some(p=>String(p.id)===project)))
     .map(b=>{
       const memberships=b.memberships??[];
       const scoped=project==='all'?memberships:memberships.filter(p=>String(p.id)===project);
-      const priority=['expired','flighted','deflighted','unflighted'];
-      const ranked=[...scoped].sort((a,c)=>priority.indexOf(markerState(a,now))-priority.indexOf(markerState(c,now)));
-      const flight=ranked.find(p=>markerState(p,now)===flightFilter)??ranked[0]??b;
+      const latest=project==='all'?latestLinkedProject(scoped,now):scoped[0];
+      const isActive=p=>['flighted','expired'].includes(markerState(p,now))&&(!Number(p.flightStart)||Number(p.flightStart)<=now);
+      const matches=scoped.filter(p=>markerState(p,now)===flightFilter);
+      // For an unfiltered shared marker, keep an active flight visible even
+      // when the newest project has not yet flighted its advert.
+      const flight=matches.find(p=>p.id===latest?.id)??matches[0]
+        ??(latest&&isActive(latest)?latest:scoped.find(isActive))??latest??scoped[0]??b;
       return {...b,flightStatus:flight.flightStatus,flightExpiry:flight.flightExpiry,
         flightStage:flight.flightStage,flightStart:flight.flightStart,flightDurationDays:flight.flightDurationDays,
         centralStates:[...new Set(scoped.length?scoped.map(p=>markerState(p,now)):[markerState(b,now)])]};

@@ -300,4 +300,8 @@
 .studio-flight-history ul{margin:0;padding:0;list-style:none}
 .studio-flight-history li{display:grid;gap:5px;padding:10px 0;border-top:1px solid #dde6e1}
 .studio-flight-history li small{color:#52645b}
+.studio-timeline-heading{display:flex;align-items:baseline;justify-content:space-between;gap:5px 12px;flex-wrap:wrap}
+.studio-flight-history li.studio-timeline-current{background:#eef5f1;border-left:3px solid #0c7455;padding-inline:10px}
+.studio-timeline-phase{font-size:.79rem;color:#155942;font-weight:650}
+.studio-timeline-neutral{color:#52645b}
 @media(max-width:720px){.sd-asset-summary>div{border-bottom:1px solid #dbe5df}.sd-project-period form{grid-template-columns:repeat(2,minmax(0,1fr))}.sd-project-period form button{justify-self:start}}

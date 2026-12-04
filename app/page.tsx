@@ -3844,7 +3844,7 @@ export default function Home() {
                   <button key={key} aria-pressed={inventoryDetailCategory===key} onClick={()=>{setInventoryDetailCategory(key);inventoryDetailRef.current?.querySelector(".inventory-detail-content")?.scrollTo({top:0});}}>{title}</button>)}
               </nav>}
               <div className={inventoryScope?"inventory-detail-content":"detail-content-legacy"}>
-              {inventoryDetailCategory==="history"&&selected.inventoryDbId&&<Deferred label="Loading flight history…"><FlightHistory key={selected.inventoryDbId} inventoryId={selected.inventoryDbId} projectId={currentProjectId}/></Deferred>}
+              {inventoryDetailCategory==="history"&&selected.inventoryDbId&&<Deferred label="Loading flight history…"><FlightHistory key={selected.inventoryDbId} inventoryId={selected.inventoryDbId} projectId={centralScope?(Number(centralProject)||0):currentProjectId}/></Deferred>}
               <Deferred label="Loading billboard details…">
                 <AssetOverview dictionaries={dictionaries} board={selected} type={mediaTypeLabel(selected.mediaType)} flight={markerState(selected)}
                   selection={statusLabel(selected.status)} onEdit={inventoryScope&&canEditInventoryAttributes?()=>{setBulkEditBoards([selected]);setSelected(null);}:undefined}/>

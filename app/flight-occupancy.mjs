@@ -1,5 +1,6 @@
 import {inventoryMemberships,projectInventoryIds} from './project-inventory.mjs';
 import {readArchivedBillboardSchedules} from './register-review-store.mjs';
+import {latestLinkedProject,projectTimelineRow,timelineFields,timelineJoins} from './project-timeline.mjs';
 
 const flightMembership=`(COALESCE(json_extract(i.data,'$.projectId'),1)=f.project_id
  OR EXISTS(SELECT 1 FROM inventory_projects ip WHERE ip.inventory_id=i.id AND ip.project_id=f.project_id))`;
@@ -23,19 +24,21 @@ export async function billboardFlightHistory(db,user,inventoryId,projectId){
   (COALESCE(json_extract(i.data,'$.projectId'),1)=p.id OR EXISTS(SELECT 1 FROM inventory_projects ip WHERE ip.inventory_id=i.id AND ip.project_id=p.id)))`)
  .bind(inventoryId,projectId,projectId,projectId,projectId,projectId,user.role,user.id,user.id).first();
  if(!allowed)return null;
- const args=[inventoryId,inventoryId,allowed.assetId,allowed.assetId,inventoryId,inventoryId,user.role,user.id,user.id,allowed.assetId];
+ const args=[inventoryId,allowed.assetId,inventoryId,inventoryId,allowed.assetId,user.role,user.id,user.id,allowed.assetId];
  const members=`WITH retired AS (SELECT retired_id FROM billboard_merge_archive WHERE canonical_id=?),
-  associated AS (
-   SELECT project_id FROM (${inventoryMemberships}) WHERE inventory_id=?
-   UNION SELECT project_id FROM flight_schedules WHERE asset_id=? AND EXISTS(SELECT 1 FROM retired)
-   UNION SELECT a.project_id FROM asset_activity a WHERE a.asset_id=? AND json_valid(a.detail)
+  past_links AS (
+   SELECT a.project_id FROM asset_activity a WHERE a.asset_id=? AND json_valid(a.detail)
     AND json_extract(a.detail,'$.entity')='inventory_projects'
     AND COALESCE(json_extract(a.detail,'$.before.inventoryId'),json_extract(a.detail,'$.after.inventoryId'))
       IN (SELECT ? UNION SELECT retired_id FROM retired)
-    AND EXISTS(SELECT 1 FROM billboard_merge_archive WHERE canonical_id=?)
+  ),
+  associated AS (
+   SELECT project_id FROM (${inventoryMemberships}) WHERE inventory_id=?
+   UNION SELECT project_id FROM flight_schedules WHERE asset_id=? AND EXISTS(SELECT 1 FROM retired)
+   UNION SELECT project_id FROM past_links WHERE EXISTS(SELECT 1 FROM retired)
   ),
   permitted AS (SELECT p.id,p.name FROM projects p JOIN associated a ON p.id=a.project_id WHERE ${access})`;
- const [schedules,changes,external,archivedSchedules]=await Promise.all([
+ const [schedules,changes,external,archivedSchedules,projectRows]=await Promise.all([
   db.prepare(`${members} SELECT p.name AS project,f.flight_status status,f.start_at startAt,f.end_at endAt FROM flight_schedules f JOIN permitted p ON p.id=f.project_id WHERE f.asset_id=? ORDER BY f.updated_at DESC`).bind(...args).all(),
   db.prepare(`${members} SELECT p.name AS project,a.created_at recordedAt,
    json_extract(a.detail,'$.before.status') previousStatus,json_extract(a.detail,'$.after.status') status,
@@ -48,6 +51,17 @@ export async function billboardFlightHistory(db,user,inventoryId,projectId){
    ORDER BY a.created_at DESC,a.id DESC LIMIT 50`).bind(...args).all(),
   otherActiveFlights(db,projectId,Date.now(),[inventoryId]),
   readArchivedBillboardSchedules(db,user,inventoryId),
+  db.prepare(`${members} SELECT p.id project_id,p.name project_name,${timelineFields},f.flight_status flightStatus,
+   EXISTS(SELECT 1 FROM inventory i WHERE i.id=? AND (p.id=COALESCE(json_extract(i.data,'$.projectId'),1)
+    OR EXISTS(SELECT 1 FROM inventory_projects ip WHERE ip.inventory_id=i.id AND ip.project_id=p.id))) linked
+   FROM projects p ${timelineJoins}
+   LEFT JOIN flight_schedules f ON f.project_id=p.id AND f.asset_id=? AND p.id IN (SELECT id FROM permitted)
+   WHERE p.id IN (SELECT id FROM permitted) OR (p.id IN (SELECT project_id FROM past_links) AND ${access})`)
+   .bind(...args.slice(0,-1),inventoryId,allowed.assetId,user.role,user.id,user.id).all(),
  ]);
- return {schedules:schedules.results,changes:changes.results,activeElsewhere:projectId>0&&external.has(inventoryId),...(archivedSchedules.length?{archivedSchedules}:{})};
+ const timeline=projectRows.results.map(row=>({...projectTimelineRow(row),linked:Boolean(row.linked),flightStatus:row.flightStatus}));
+ const latest=latestLinkedProject(timeline);
+ timeline.sort((a,b)=>Number(b.id===latest?.id)-Number(a.id===latest?.id)||b.rankAt-a.rankAt||b.id-a.id);
+ return {schedules:schedules.results,changes:changes.results,activeElsewhere:projectId>0&&external.has(inventoryId),
+  projectTimeline:timeline,latestProjectId:latest?.id??null,...(archivedSchedules.length?{archivedSchedules}:{})};
 }
