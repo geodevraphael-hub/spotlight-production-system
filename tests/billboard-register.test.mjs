@@ -7,6 +7,7 @@ import {portfolioDashboard} from '../app/dashboard-data.mjs';
 import {projectDates,projectDatesTable,updateProjectDates} from '../app/project-dates.mjs';
 import {compareRegisterRecords,registerAudit,registerAuditDetail,decideRegisterMatch} from '../app/register-audit.mjs';
 import {previewRegisterMerge,mergeRegisterMatch} from '../app/register-merge.mjs';
+import {faceVerificationSchema,adminFaceVerification,assignFaceVerification,cancelFaceVerification,fieldFaceVerifications,submitFaceVerification,faceVerificationPhoto} from '../app/face-verification.mjs';
 
 const admin={id:1,role:'admin'},creator={id:2,role:'creator'},viewer={id:7,role:'viewer'};
 const board=(more={})=>({id:101,street:'Morocco Junction — Side A',owner:'Visible Media Ltd',mediaType:'large-format',lat:-6.79,lng:39.21,width:10,height:5,from:'Morocco',to:'Posta',...more});
@@ -22,7 +23,7 @@ async function fixture(t){
  INSERT INTO projects VALUES(1,'Private original campaign',1),(2,'Destination project',2),(3,'Another project',1);
  INSERT INTO project_users VALUES(2,2),(2,7);
  ${projectDatesTable};`);
- const db={prepare(query){let args=[];const p={bind(...values){args=values;return p;},async first(){return sql.prepare(query).get(...args)||null;},async all(){return {results:sql.prepare(query).all(...args)};},async run(){const stmt=sql.prepare(query);if(stmt.columns().length)return {results:stmt.all(...args)};return stmt.run(...args);}};return p;},async batch(statements){sql.exec('BEGIN');try{const results=[];for(const p of statements)results.push(await p.run());sql.exec('COMMIT');return results;}catch(e){sql.exec('ROLLBACK');throw e;}}};
+ const db={prepare(query){let args=[];const p={bind(...values){args=values;return p;},async first(){return sql.prepare(query).get(...args)||null;},async all(){return {results:sql.prepare(query).all(...args)};},async run(){const stmt=sql.prepare(query);if(stmt.columns().length)return {results:stmt.all(...args)};const result=stmt.run(...args);return {meta:{changes:Number(result.changes),last_row_id:Number(result.lastInsertRowid)}};}};return p;},async batch(statements){sql.exec('BEGIN');try{const results=[];for(const p of statements)results.push(await p.run());sql.exec('COMMIT');return results;}catch(e){sql.exec('ROLLBACK');throw e;}}};
  await setupBillboardRegister(db);
  function add(data,projectId=1){
   return Number(sql.prepare('INSERT INTO inventory(source_id,data,latitude,longitude,created_at) VALUES(?,?,?,?,?)')
@@ -255,4 +256,71 @@ test('merge preview identifies conflicting active flight schedules without chang
  await assert.rejects(mergeRegisterMatch(db,admin,{...selection,confirmation:`MERGE ${first}`,fingerprint:preview.fingerprint,requestId:crypto.randomUUID()}),/Conflicting active flight/);
  assert.equal(sql.prepare('SELECT COUNT(*) n FROM inventory').get().n,2);
  assert.equal(sql.prepare('SELECT COUNT(*) n FROM billboard_merge_archive').get().n,0);
+});
+
+const field={id:41,role:'field_user'},otherField={id:42,role:'field_user'};
+const facePhotoA='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jpbsAAAAASUVORK5CYII=';
+const facePhotoB='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==';
+async function faceFixture(t){
+ const f=await fixture(t);
+ f.sql.exec(`CREATE TABLE users(id INTEGER PRIMARY KEY,name TEXT,email TEXT,role TEXT);
+  INSERT INTO users VALUES(1,'Review Admin','review@example.test','admin'),(41,'Field One','one@example.test','field_user'),
+  (42,'Field Two','two@example.test','field_user');INSERT INTO projects VALUES(5,'KZK-OOH-2026',1)`);
+ await f.db.batch(faceVerificationSchema(f.db));
+ return f;
+}
+
+test('admin assigns a cross-project face check; only the assigned user can upload evidence and it never changes the review or register',async t=>{
+ const {db,sql,add}=await faceFixture(t);
+ const leftId=add(board({id:841})),rightId=add(board({id:842,lng:39.21001}),2);
+ const input={leftId,rightId,assignedTo:field.id,instructions:'Photograph the traffic approach.',requestId:crypto.randomUUID()};
+ await assert.rejects(assignFaceVerification(db,creator,input),/Only administrators/);
+ const first=await assignFaceVerification(db,admin,input);
+ assert.deepEqual(await assignFaceVerification(db,admin,input),first);
+ await assert.rejects(assignFaceVerification(db,admin,{...input,requestId:crypto.randomUUID()}),/already has an open/);
+ assert.equal((await adminFaceVerification(db,admin,input)).tasks[0].assignee,'Field One');
+ assert.equal((await fieldFaceVerifications(db,field)).tasks[0].records[1].projects[0].name,'Destination project');
+ assert.equal((await fieldFaceVerifications(db,otherField)).tasks.length,0);
+ const data={id:first.id,outcome:'same_face',submissionId:crypto.randomUUID(),evidence:[
+  {recordId:leftId,faceLabel:'Exit toward Arusha',placementId:'AV-204A',photo:facePhotoA},
+  {recordId:rightId,faceLabel:'Exit toward Arusha',placementId:'AV204-A',photo:facePhotoB},
+ ]};
+ await assert.rejects(submitFaceVerification(db,otherField,data),/not available/);
+ await assert.rejects(submitFaceVerification(db,field,{...data,evidence:[data.evidence[0],{...data.evidence[1],photo:facePhotoA}]}),/two separate photos/);
+ await assert.rejects(submitFaceVerification(db,field,{...data,evidence:[data.evidence[0],{...data.evidence[1],placementId:'AV-204B'}]}),/placement IDs differ/);
+ await assert.rejects(submitFaceVerification(db,field,{...data,evidence:[data.evidence[0],{...data.evidence[1],photo:'data:image/png;base64,AAAA'}]}),/not a supported image/);
+ assert.deepEqual(await submitFaceVerification(db,field,data),{ok:true});
+ assert.deepEqual(await submitFaceVerification(db,field,data),{ok:true,replayed:true});
+ const review=await adminFaceVerification(db,admin,input);
+ assert.equal(review.tasks[0].status,'submitted');assert.equal(review.tasks[0].evidence[0].placementId,'AV-204A');
+ assert.ok(!Object.hasOwn(review.tasks[0].evidence[0],'photo_data'));
+ assert.equal((await faceVerificationPhoto(db,admin,first.id,leftId)).headers.get('Content-Type'),'image/png');
+ assert.equal(await faceVerificationPhoto(db,otherField,first.id,leftId),null);
+ assert.equal(await faceVerificationPhoto(db,creator,first.id,leftId),null);
+ await assert.rejects(cancelFaceVerification(db,admin,first.id),/Only open/);
+ assert.equal(sql.prepare('SELECT COUNT(*) n FROM inventory').get().n,2);
+ assert.equal(sql.prepare('SELECT COUNT(*) n FROM billboard_merge_archive').get().n,0);
+ assert.equal(sql.prepare('SELECT COUNT(*) n FROM register_match_reviews').get().n,0);
+});
+
+test('KZK and same-project pairs are excluded; verified previous project links remain in scope and open checks can be cancelled',async t=>{
+ const {db,sql,add}=await faceFixture(t);
+ const leftId=add(board({id:941})),sameId=add(board({id:942,lng:39.21001})),kzkId=add(board({id:943,lng:39.21001}),5);
+ const make=rightId=>({leftId,rightId,assignedTo:field.id,requestId:crypto.randomUUID()});
+ await assert.rejects(assignFaceVerification(db,admin,make(sameId)),/different projects/);
+ await assert.rejects(assignFaceVerification(db,admin,make(kzkId)),/KZK is excluded/);
+ const detached=add(board({id:944}),0);
+ sql.prepare('INSERT INTO asset_activity(project_id,asset_id,created_at,detail) VALUES(2,944,1,?)')
+  .run(JSON.stringify({entity:'inventory_projects',before:{inventoryId:detached,projectName:'Destination project'}}));
+ const {id}=await assignFaceVerification(db,admin,make(detached));
+ assert.deepEqual((await fieldFaceVerifications(db,field)).tasks[0].records[1].projects,[{name:'Destination project',current:false}]);
+ await cancelFaceVerification(db,admin,id);
+ assert.equal((await fieldFaceVerifications(db,field)).tasks.length,0);
+ const {id:reassigned}=await assignFaceVerification(db,admin,{...make(detached),assignedTo:otherField.id});
+ await submitFaceVerification(db,otherField,{id:reassigned,outcome:'uncertain',submissionId:crypto.randomUUID(),
+  notes:'Vendor has not supplied face IDs.',evidence:[
+   {recordId:leftId,faceLabel:'Approach toward the roundabout',missingReason:'No visible plate',photo:facePhotoA},
+   {recordId:detached,faceLabel:'Approach from Njiro',missingReason:'Waiting for vendor',photo:facePhotoB},
+  ]});
+ assert.equal((await adminFaceVerification(db,admin,make(detached))).tasks[0].evidence[1].placementId,null);
 });

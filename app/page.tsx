@@ -76,6 +76,7 @@ const PoleAssignment = lazy(() => import('./PoleAssignment'));
 const SharedLamppostPhoto = lazy(() => import('./SharedLamppostPhoto'));
 const ImportReview = lazy(() => import('./ImportReview'));
 const FlightHistory = lazy(() => import('./FlightHistory'));
+const FaceVerificationWork = lazy(() => import('../shared/FaceVerificationWork'));
 const ReportBuilder = lazy(() => import('./ReportBuilder'));
 const PlanningBillboard = lazy(() => import('./PlanningBillboard'));
 const PlanningDecision = lazy(() => import('./PlanningDecision'));
@@ -3326,6 +3327,13 @@ export default function Home() {
         </form>
       </main>
     );
+  }
+
+  if(user?.role==="field_user"){
+    return <main className="fv-field-page"><header><div><h1>Spotlight field workspace</h1><p>{user.name}</p></div>
+     <button className="text-button" onClick={logout}>Sign out</button></header>
+     <Deferred label="Loading assigned face checks…"><FaceVerificationWork key={user.id}/></Deferred>
+    </main>;
   }
 
   const workspaceDestination=(id:typeof activeTab,label:string,hint:string,icon:WorkspaceItem["icon"],singleProject=false):WorkspaceItem=>({

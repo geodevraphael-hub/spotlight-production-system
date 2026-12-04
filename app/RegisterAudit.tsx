@@ -1,6 +1,7 @@
 "use client";
 import {useEffect,useRef,useState} from 'react';
 import {ChevronDown,MapPin,RefreshCw,Search} from 'lucide-react';
+import FaceVerificationAdmin from './FaceVerificationAdmin';
 import './register-audit.css';
 
 const levels={conflict:'Registration conflict',strong:'Strong match',review:'Needs review'};
@@ -110,7 +111,10 @@ function Comparison({pair,onDecision}:{pair:any;onDecision:(state:string,text:st
   {pair.decision.state==='merged'&&<p>Merged into record #{pair.decision.keepId} on {when(pair.decision.mergedAt)}. The underlying original record is archived.</p>}
   {error?<p role="alert">{error} <button onClick={()=>setRevision(v=>v+1)}>Retry</button></p>:!records.length?<p role="status">Loading projects and flight history…</p>:<>
    <div className="register-dossiers">{records.map(detail=><Dossier key={detail.record.id} detail={detail}/>)}</div>
-   {pair.decision.state!=='merged'&&<ReviewActions key={pair.decision.version} pair={pair} onChange={onDecision}/>}
+   {pair.decision.state!=='merged'&&<>
+    <FaceVerificationAdmin key={`${pair.left.id}:${pair.right.id}`} leftId={pair.left.id} rightId={pair.right.id}/>
+    <ReviewActions key={pair.decision.version} pair={pair} onChange={onDecision}/>
+   </>}
   </>}
  </div>;
 }

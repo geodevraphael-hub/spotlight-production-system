@@ -13,6 +13,7 @@ import { validCoordinates, dayKey } from '../../operations-rules.mjs';
 import {setupBillboardRegister,registerProjectImport,billboardRegisterQuality} from '../../billboard-register.mjs';
 import {registerAudit,registerAuditDetail,decideRegisterMatch} from '../../register-audit.mjs';
 import {previewRegisterMerge,mergeRegisterMatch} from '../../register-merge.mjs';
+import {faceVerificationSchema,adminFaceVerification,assignFaceVerification,cancelFaceVerification,fieldFaceVerifications,submitFaceVerification,faceVerificationPhoto} from '../../face-verification.mjs';
 import {projectDates,projectDatesTable,insertProjectDates,updateProjectDates} from '../../project-dates.mjs';
 import {otherActiveFlights,billboardFlightHistory} from '../../flight-occupancy.mjs';
 import {validRequestOrigin} from '../../request-origin.mjs';
@@ -450,6 +451,7 @@ const setup = initializeOnce(async () => {
   await setupLocationEvidence(db);
   await db.prepare(projectDatesTable).run();
   await setupBillboardRegister(db);
+  await db.batch(faceVerificationSchema(db));
   await setupReports(db);
   const count = await db.prepare("SELECT COUNT(*) AS total FROM users").first<{ total: number }>();
   if (!count?.total) {
@@ -1135,6 +1137,17 @@ export async function GET(request: Request) {
   const user = await currentUser(request);
   if (!user) return json({ error: "Unauthorized" }, 401);
   if (action === "me") return json({ user });
+  if(action==="face-verification-admin"||action==="face-verification-tasks"||action==="face-verification-photo"){
+    try{
+      if(action==="face-verification-admin")return json(await adminFaceVerification(env.DB,user,{leftId:Number(url.searchParams.get('leftId')),rightId:Number(url.searchParams.get('rightId'))}));
+      if(action==="face-verification-tasks")return json(await fieldFaceVerifications(env.DB,user));
+      return await faceVerificationPhoto(env.DB,user,Number(url.searchParams.get('id')),Number(url.searchParams.get('recordId')))
+        ||json({error:"Evidence photo not available."},404);
+    }catch(error:any){
+      if(!error?.status)console.error('Face verification read failed:',error instanceof Error?error.message:'Unknown error');
+      return json({error:error?.status?error.message:"The field verification could not be loaded. Try again."},error?.status||500);
+    }
+  }
   if(action==="register-audit"||action==="register-audit-detail"){
     if(user.role!=="admin")return json({error:"Only administrators can review the central register."},403);
     try{
@@ -1540,6 +1553,16 @@ export async function POST(request: Request) {
   const user = await currentUser(request);
   if (!user) return json({ error: "Unauthorized" }, 401);
   const db = auditedDatabase(env.DB,user);
+  if(action==="face-verification-assign"||action==="face-verification-cancel"||action==="face-verification-submit"){
+    if(!validRequestOrigin(request))return json({error:"Invalid request origin."},403);
+    try{
+      return json(action==="face-verification-assign"?await assignFaceVerification(db,user,body)
+        :action==="face-verification-cancel"?await cancelFaceVerification(db,user,body.id):await submitFaceVerification(db,user,body));
+    }catch(error:any){
+      if(!error?.status)console.error('Face verification write failed:',error instanceof Error?error.message:'Unknown error');
+      return json({error:error?.status?error.message:"The field verification could not be saved. Try again."},error?.status||500);
+    }
+  }
   if(action==="register-review-decision"||action==="register-merge-preview"||action==="register-merge-confirm"){
     if(user.role!=="admin")return json({error:"Only administrators can review or merge billboards."},403);
     if(!validRequestOrigin(request))return json({error:"Invalid request origin."},403);
