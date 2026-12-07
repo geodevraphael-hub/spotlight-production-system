@@ -9,6 +9,7 @@ import {assignPoleGps,submitPoleGps} from '../../pole-verification.mjs';
 import {populateLocations} from '../../automatic-location.mjs';
 import { auditedDatabase } from '../../activity-audit.mjs';
 import { setupOperations, enqueue, deliverJobs, type DeliveryContext } from '../../operations-store';
+import {connectivityKind,queueConnectivityTest,sendConnectivityTest} from '../../whatsapp-connectivity.mjs';
 import { validCoordinates, dayKey } from '../../operations-rules.mjs';
 import {setupBillboardRegister,registerProjectImport,billboardRegisterQuality} from '../../billboard-register.mjs';
 import {registerAudit,registerAuditDetail,decideRegisterMatch} from '../../register-audit.mjs';
@@ -349,7 +350,8 @@ async function sendResendEmail(to: string[], subject: string, html: string, cont
   return {sent:0,queued:to.length,skipped:!to.length};
 }
 export async function processNotifications() {
-  return deliverJobs(job => job.channel === 'email' ? rawResendEmail([job.recipient],job.subject,job.payload.html) : job.channel === 'sms' ? rawSmsText(job.recipient,job.payload.message) : rawWhatsAppText(job.recipient,job.payload.message,job.payload));
+  return deliverJobs(job => job.channel === 'email' ? rawResendEmail([job.recipient],job.subject,job.payload.html) : job.channel === 'sms' ? rawSmsText(job.recipient,job.payload.message)
+    : job.payload?.kind===connectivityKind ? sendConnectivityTest(job,runtimeSecret('WHATSAPP_ACCESS_TOKEN')) : rawWhatsAppText(job.recipient,job.payload.message,job.payload));
 }
 
 async function recordNotificationAudit(entry: {
@@ -1675,6 +1677,11 @@ export async function POST(request: Request) {
   if (action === "logout") {
     await db.prepare("DELETE FROM sessions WHERE token=?").bind(cookieToken(request)).run();
     return json({ ok: true }, 200, { "Set-Cookie": "kmk_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0" });
+  }
+  if(action==="whatsapp-connectivity-test"){
+    if(user.role!=="admin"||!validRequestOrigin(request))return json({error:"Only an administrator can send this WhatsApp test."},403);
+    try{return json(await queueConnectivityTest({db,actor:user,body,token:runtimeSecret('WHATSAPP_ACCESS_TOKEN')}),202);}
+    catch(error:any){return json({error:error.status?error.message:'WhatsApp test preparation did not complete. Check the delivery log before retrying.'},error.status||502);}
   }
   if (action === "whatsapp-demo" && user.role === "admin") {
     const phone = String(body.phone ?? "").trim();

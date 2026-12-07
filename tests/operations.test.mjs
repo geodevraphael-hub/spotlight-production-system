@@ -12,6 +12,7 @@ import {registerReviewSchema} from '../app/register-review-store.mjs';
 import {historyWorkbook} from '../app/history-report.mjs';
 import {assignCentralInventory} from '../app/central-assignment.mjs';
 import {removeProjectInventory} from '../app/project-removal.mjs';
+import {connectivityRecipients,connectivityPayload,connectivityTemplate,queueConnectivityTest,sendConnectivityTest} from '../app/whatsapp-connectivity.mjs';
 import {groupLamppostsByRoad,validateSharedLampposts} from '../app/shared-lampposts.mjs';
 import {roadPreview} from '../app/campaign-road.mjs';
 import {mapCsvHeaders,parseCsvDimensions,parseCsvDimensionMeters,parseCsvNumber} from '../app/csv-import.mjs';
@@ -279,7 +280,7 @@ test('issue work requires owner evidence and admin approval',async()=>{
 });
 
 test('WhatsApp signed callbacks survive races, duplicates and out-of-order delivery',async()=>{
-  const source=(await readFile(new URL('../app/api/whatsapp/webhook/route.ts',import.meta.url),'utf8')).replace('import { env } from "cloudflare:workers";','const env=globalThis.__testEnv;').replace("'../../../operations-store'",JSON.stringify(storeUrl));
+  const source=(await readFile(new URL('../app/api/whatsapp/webhook/route.ts',import.meta.url),'utf8')).replace('import { env } from "cloudflare:workers";','const env=globalThis.__testEnv;').replace("'../../../operations-store'",JSON.stringify(storeUrl)).replace("'../../../whatsapp-connectivity.mjs'",JSON.stringify(new URL('../app/whatsapp-connectivity.mjs',import.meta.url).href));
   const webhook=await import(compile(source));
   globalThis.__testEnv.WHATSAPP_PHONE_NUMBER_ID='phone-test';
   const body=(id,status,phone='phone-test',recipient='255700000002')=>JSON.stringify({object:'whatsapp_business_account',entry:[{changes:[{field:'messages',value:{metadata:{phone_number_id:phone},statuses:[{id,status,recipient_id:recipient,timestamp:'1792300000'}]}}]}]});
@@ -326,6 +327,67 @@ test('WhatsApp signed callbacks survive races, duplicates and out-of-order deliv
   assert.equal((await post({action:'retry-notification',id:failed.id,projectId:1})).status,200);
   await store.reconcileWhatsAppReceipts();
   assert.equal(database.prepare('SELECT status FROM notification_jobs WHERE id=?').get(failed.id).status,'pending');
+});
+
+test('Meta-only recipient batches use an approved account template and queue exactly once',async()=>{
+  const accountId='12345678901',senderId='12345678902';
+  const body={accountId,senderId,requestId:'9953aa01-2174-4dad-a8ce-60be8c5d745e',phone:'0758000001',expectedCount:2,includeDefaults:true};
+  const key='spotlight-whatsapp-test:'+body.requestId;
+  const recipients=[{phones:'+255758000001, 0758 000 002; invalid\n0758000001'}];
+  assert.deepEqual(connectivityRecipients(recipients,body.phone),['255758000001','255758000002']);
+  database.exec("INSERT INTO project_contacts(project_id,name,phones,is_default,created_by,created_at,updated_at) VALUES(0,'Connectivity fixture','0758000002',1,1,1,1),(1,'Scoped fixture','0758000003',0,1,1,1)");
+  let approved=false,requests=0;
+  const network=async input=>{
+    requests++;
+    const path=new URL(input).pathname.split('/').at(-1);
+    return Response.json(path==='phone_numbers'?{data:[{id:senderId,status:'CONNECTED',code_verification_status:'VERIFIED'}]}:
+      path===senderId?{health_status:{can_send_message:'LIMITED'}}:path==='app'?{id:'spotlight-app'}:
+      path==='subscribed_apps'?{data:[{whatsapp_business_api_data:{id:'spotlight-app'}}]}:
+      {data:[{name:connectivityTemplate,language:'en_US',status:approved?'APPROVED':'PENDING',components:[{type:'BODY',text:'Test.'}]}]});
+  };
+  try{
+    const submit=overrides=>queueConnectivityTest({db:wrapper,actor:{id:1},body:{...body,...overrides},token:'local-test',network});
+    await assert.rejects(submit({expectedCount:3}),/count changed/);
+    await assert.rejects(submit(),/not approved/);
+    assert.equal(database.prepare('SELECT count(*) n FROM notification_jobs WHERE event_key=?').get(key).n,0);
+    approved=true;
+    const first=await submit(),networkCalls=requests;
+    assert.equal(first.count,2);assert.deepEqual(first.items.map(r=>r.ending),['0001','0002']);
+    assert.deepEqual(await submit(),first);assert.equal(requests,networkCalls);
+    await assert.rejects(submit({phone:'0758000003'}),/reference is already in use/);
+    const job=database.prepare('SELECT id,recipient,payload FROM notification_jobs WHERE event_key=? LIMIT 1').get(key);
+    const outgoing=connectivityPayload(job.id,job.recipient);
+    let sends=0;
+    const deny=await sendConnectivityTest({...job,payload:JSON.parse(job.payload)},'local-test',async (url,req)=>{
+      sends++;assert.match(url,/12345678902\/messages$/);assert.deepEqual(JSON.parse(req.body),outgoing);
+      return Response.json({error:{code:131026,message:'Undeliverable'}},{status:400});
+    });
+    assert.equal(deny.permanent,true);assert.equal(sends,1);
+    const source=(await readFile(new URL('../app/api/whatsapp/webhook/route.ts',import.meta.url),'utf8'))
+      .replace('import { env } from "cloudflare:workers";','const env=globalThis.__testEnv;')
+      .replace("'../../../operations-store'",JSON.stringify(storeUrl))
+      .replace("'../../../whatsapp-connectivity.mjs'",JSON.stringify(new URL('../app/whatsapp-connectivity.mjs',import.meta.url).href));
+    const webhook=await import(compile(source));
+    const keyHash=await crypto.subtle.importKey('raw',new TextEncoder().encode(globalThis.__testEnv.WHATSAPP_APP_SECRET),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+    const provider='wamid.test-alt-receipt';
+    const incoming=async (from,to,callback)=>{
+      const text=JSON.stringify({object:'whatsapp_business_account',entry:[{changes:[{field:'messages',value:{metadata:{phone_number_id:from},statuses:[{id:provider,status:'delivered',recipient_id:to,biz_opaque_callback_data:callback,timestamp:'1792300000'}]}}]}]});
+      const signature=Buffer.from(await crypto.subtle.sign('HMAC',keyHash,new TextEncoder().encode(text))).toString('hex');
+      return webhook.POST(new Request('http://local/webhook',{method:'POST',body:text,headers:{'x-hub-signature-256':'sha256='+signature}}));
+    };
+    database.prepare("UPDATE notification_jobs SET status='sending' WHERE id=?").run(job.id);
+    await incoming('12345678903',job.recipient,outgoing.biz_opaque_callback_data);
+    await incoming(senderId,'255758000099',outgoing.biz_opaque_callback_data);
+    await incoming(senderId,job.recipient,'unmatched-callback');
+    assert.equal(database.prepare('SELECT count(*) n FROM whatsapp_receipts WHERE provider_id=?').get(provider).n,0);
+    assert.equal((await incoming(senderId,job.recipient,outgoing.biz_opaque_callback_data)).status,200);
+    database.prepare("UPDATE notification_jobs SET status='accepted',provider_id=? WHERE id=?").run(provider,job.id);
+    await store.reconcileWhatsAppReceipts(provider);
+    assert.equal(database.prepare('SELECT status FROM notification_jobs WHERE id=?').get(job.id).status,'delivered');
+  }finally{
+    database.prepare('DELETE FROM notification_jobs WHERE event_key=?').run(key);
+    database.exec("DELETE FROM project_contacts WHERE name IN ('Connectivity fixture','Scoped fixture'); DELETE FROM whatsapp_receipts WHERE provider_id='wamid.test-alt-receipt'");
+  }
 });
 
 test('initialization shares concurrent work and retries after failure',async()=>{
