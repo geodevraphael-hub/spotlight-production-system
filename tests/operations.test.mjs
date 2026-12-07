@@ -335,15 +335,20 @@ test('Meta-only recipient batches use an approved account template and queue exa
   const key='spotlight-whatsapp-test:'+body.requestId;
   const recipients=[{phones:'+255758000001, 0758 000 002; invalid\n0758000001'}];
   assert.deepEqual(connectivityRecipients(recipients,body.phone),['255758000001','255758000002']);
+  assert.deepEqual(connectivityRecipients([{phones:'0758000002'}],body.phone,true),['255758000002']);
+  assert.equal(connectivityPayload('job','255758000001','hello_world').template.name,'hello_world');
+  assert.throws(()=>connectivityPayload('job','255758000001','not-a-test'),/Invalid WhatsApp test template/);
   database.exec("INSERT INTO project_contacts(project_id,name,phones,is_default,created_by,created_at,updated_at) VALUES(0,'Connectivity fixture','0758000002',1,1,1,1),(1,'Scoped fixture','0758000003',0,1,1,1)");
   let approved=false,requests=0;
   const network=async input=>{
     requests++;
     const path=new URL(input).pathname.split('/').at(-1);
+    const chosen=new URL(input).searchParams.get('name')??connectivityTemplate;
     return Response.json(path==='phone_numbers'?{data:[{id:senderId,status:'CONNECTED',code_verification_status:'VERIFIED'}]}:
       path===senderId?{health_status:{can_send_message:'LIMITED'}}:path==='app'?{id:'spotlight-app'}:
       path==='subscribed_apps'?{data:[{whatsapp_business_api_data:{id:'spotlight-app'}}]}:
-      {data:[{name:connectivityTemplate,language:'en_US',status:approved?'APPROVED':'PENDING',components:[{type:'BODY',text:'Test.'}]}]});
+      {data:[{name:chosen,language:'en_US',status:approved?'APPROVED':'PENDING',components:[
+        ...(chosen==='hello_world'?[{type:'HEADER',format:'TEXT',text:'Hello World'}]:[]),{type:'BODY',text:'Test.'}]}]});
   };
   try{
     const submit=overrides=>queueConnectivityTest({db:wrapper,actor:{id:1},body:{...body,...overrides},token:'local-test',network});
@@ -355,6 +360,7 @@ test('Meta-only recipient batches use an approved account template and queue exa
     assert.equal(first.count,2);assert.deepEqual(first.items.map(r=>r.ending),['0001','0002']);
     assert.deepEqual(await submit(),first);assert.equal(requests,networkCalls);
     await assert.rejects(submit({phone:'0758000003'}),/reference is already in use/);
+    await assert.rejects(submit({templateName:'hello_world'}),/reference is already in use/);
     const job=database.prepare('SELECT id,recipient,payload FROM notification_jobs WHERE event_key=? LIMIT 1').get(key);
     const outgoing=connectivityPayload(job.id,job.recipient);
     let sends=0;
@@ -384,8 +390,14 @@ test('Meta-only recipient batches use an approved account template and queue exa
     database.prepare("UPDATE notification_jobs SET status='accepted',provider_id=? WHERE id=?").run(provider,job.id);
     await store.reconcileWhatsAppReceipts(provider);
     assert.equal(database.prepare('SELECT status FROM notification_jobs WHERE id=?').get(job.id).status,'delivered');
+    const hello=await submit({requestId:'9953aa01-2174-4dad-a8ce-60be8c5d745f',templateName:'hello_world',defaultsOnly:true,expectedCount:1});
+    const helloJob=database.prepare('SELECT id,recipient,payload FROM notification_jobs WHERE id=?').get(hello.items[0].id);
+    await sendConnectivityTest({...helloJob,payload:JSON.parse(helloJob.payload)},'local-test',async (_,req)=>{
+      assert.equal(JSON.parse(req.body).template.name,'hello_world');
+      return Response.json({messages:[{id:'wamid.hello-world-local'}]});
+    });
   }finally{
-    database.prepare('DELETE FROM notification_jobs WHERE event_key=?').run(key);
+    database.prepare("DELETE FROM notification_jobs WHERE event_key IN (?, 'spotlight-whatsapp-test:9953aa01-2174-4dad-a8ce-60be8c5d745f')").run(key);
     database.exec("DELETE FROM project_contacts WHERE name IN ('Connectivity fixture','Scoped fixture'); DELETE FROM whatsapp_receipts WHERE provider_id='wamid.test-alt-receipt'");
   }
 });
