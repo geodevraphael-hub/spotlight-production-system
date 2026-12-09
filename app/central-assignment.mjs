@@ -1,3 +1,4 @@
+import {projectDates,insertProjectDates} from './project-dates.mjs';
 const fail=(message,status=400)=>{throw Object.assign(new Error(message),{status});};
 const member=`(EXISTS(SELECT 1 FROM inventory_projects ip WHERE ip.inventory_id=i.id AND ip.project_id=?) OR COALESCE(json_extract(i.data,'$.projectId'),1)=?)`;
 
@@ -13,12 +14,15 @@ export async function assignCentralInventory(db,user,body){
  const targetId=body.targetProjectId;
  if(name.length>200||!type||type.length>100)fail('Use a project name up to 200 characters and a type up to 100 characters.');
  if((Boolean(name)&&Boolean(targetId))||(!name&&(!Number.isSafeInteger(targetId)||targetId<=0)))fail('Choose an existing project or enter a new project name.');
- const payload=JSON.stringify({ids:[...ids].sort((a,b)=>a-b),targetId:targetId||null,name,type});
+ const dates=name?projectDates(body,false):null;
+ const payload=JSON.stringify({ids:[...ids].sort((a,b)=>a-b),targetId:targetId||null,name,type,...(dates||{})});
  async function prior(){
   const row=await db.prepare('SELECT user_id,payload,result FROM central_assignment_requests WHERE request_id=?').bind(requestId).first();
   if(!row)return null;
   if(row.user_id!==user.id||row.payload!==payload)fail('This request was already used for another assignment. Reopen the dialog.',409);
-  return JSON.parse(row.result);
+  const completed=JSON.parse(row.result);
+  if(dates&&completed?.project)Object.assign(completed.project,dates);
+  return completed;
  }
  const previous=await prior();if(previous)return previous;
  const rows=[];
@@ -41,6 +45,7 @@ export async function assignCentralInventory(db,user,body){
  if(name){
   writes.push(db.prepare('INSERT INTO projects(name,project_type,share_token,share_code,share_protected,created_by,created_at) VALUES(?,?,?,?,1,?,?)')
    .bind(name,type,token,crypto.randomUUID().slice(0,8),user.id,now));
+  if(dates)writes.push(insertProjectDates(db,token,dates));
   writes.push(db.prepare(`INSERT INTO project_users(project_id,user_id) VALUES(${target},?)`).bind(targetValue,user.id));
  }else writes.push(db.prepare("SELECT CASE WHEN EXISTS(SELECT 1 FROM projects WHERE id=?) THEN 1 ELSE json('Project missing') END").bind(targetId));
  for(const row of rows){

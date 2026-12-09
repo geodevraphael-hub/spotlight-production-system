@@ -2,9 +2,11 @@ import {calendarDate,campaignClock,roadPreview} from './campaign-road.mjs';
 import {dashboardInventory} from './dashboard-data.mjs';
 import {assetBookings} from './asset-booking.mjs';
 import {validCoordinates} from './operations-rules.mjs';
+import {projectDatesTable} from './project-dates.mjs';
 const fail=(message,status=400)=>{throw Object.assign(new Error(message),{status});};
 export async function setupCampaignTools(db){
  await db.batch([
+  db.prepare(projectDatesTable),
   db.prepare(`CREATE TABLE IF NOT EXISTS project_campaigns(id TEXT PRIMARY KEY,project_id INTEGER NOT NULL,name TEXT NOT NULL,subcategory TEXT NOT NULL,starts_on TEXT NOT NULL,ends_on TEXT NOT NULL,asset_ids TEXT NOT NULL,version INTEGER NOT NULL,created_by INTEGER NOT NULL,updated_at INTEGER NOT NULL)`),
   db.prepare('CREATE INDEX IF NOT EXISTS idx_campaigns_project ON project_campaigns(project_id)'),
   db.prepare(`CREATE TABLE IF NOT EXISTS road_mapping_requests(id TEXT PRIMARY KEY,project_id INTEGER NOT NULL,user_id INTEGER NOT NULL,payload TEXT NOT NULL,result TEXT NOT NULL,created_at INTEGER NOT NULL)`),
@@ -38,6 +40,8 @@ export async function saveCampaign(db,user,body){
  const id=uuid(body.id),name=String(body.name??'').trim(),subcategory=String(body.subcategory??'').trim();
  if(!name||name.length>160||!subcategory||subcategory.length>100)fail('Enter a campaign name (up to 160 characters) and subcategory (up to 100).');
  const starts_on=calendarDate(body.starts_on),ends_on=calendarDate(body.ends_on);campaignClock(starts_on,ends_on);
+ const window=await db.prepare('SELECT starts_on,ends_on FROM project_dates WHERE project_id=?').bind(projectId).first();
+ if(window&&(starts_on<window.starts_on||ends_on>window.ends_on))fail('Campaign dates must be within the project start and end dates.');
  const ids=body.assetIds;
  if(!Array.isArray(ids)||ids.length>500||ids.some(n=>!Number.isSafeInteger(n)||n<=0)||new Set(ids).size!==ids.length)fail('Select up to 500 unique project assets.');
  const assets=await campaignInventory(db,projectId),available=new Set(assets.map(a=>a.inventoryDbId));
@@ -50,7 +54,7 @@ export async function saveCampaign(db,user,body){
  if(current?body.version!==current.version:body.version!==0)fail('Campaign changed elsewhere. Reload before editing.',409);
  const version=(current?.version||0)+1,now=Date.now();
  const detail=c=>c?{campaignName:c.name,subcategory:c.subcategory,start:c.starts_on,end:c.ends_on,billboards:JSON.parse(c.asset_ids).map(n=>assets.find(b=>b.inventoryDbId===n)?.street||`Inventory ${n}`).join('; ')}:null;
- const writes=[db.prepare("SELECT CASE WHEN EXISTS(SELECT 1 FROM projects WHERE id=?) THEN 1 ELSE json('Project missing') END").bind(projectId)];
+ const writes=[db.prepare("SELECT CASE WHEN EXISTS(SELECT 1 FROM projects WHERE id=?) AND NOT EXISTS(SELECT 1 FROM project_dates WHERE project_id=? AND (starts_on>? OR ends_on<?)) THEN 1 ELSE json('Project dates changed') END").bind(projectId,projectId,starts_on,ends_on)];
  for(const inventoryId of ids)writes.push(db.prepare("SELECT CASE WHEN EXISTS(SELECT 1 FROM inventory i WHERE id=? AND (COALESCE(json_extract(data,'$.projectId'),1)=? OR EXISTS(SELECT 1 FROM inventory_projects WHERE inventory_id=i.id AND project_id=?))) THEN 1 ELSE json('Membership changed') END").bind(inventoryId,projectId,projectId));
  if(current){
   writes.push(db.prepare("SELECT CASE WHEN EXISTS(SELECT 1 FROM project_campaigns WHERE id=? AND version=?) THEN 1 ELSE json('Campaign changed') END").bind(id,current.version));

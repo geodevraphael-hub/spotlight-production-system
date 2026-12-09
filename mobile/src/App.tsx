@@ -23,6 +23,7 @@ import "leaflet/dist/leaflet.css";
 import { Capacitor } from "@capacitor/core";
 import {cache,cached,queueSubmission,synchronize,pending} from './offline';
 import FieldFollowup from './FieldFollowup';
+import FaceVerificationWork from '../../shared/FaceVerificationWork';
 
 /* ─── Types ─── */
 interface User {
@@ -199,6 +200,7 @@ export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [missions, setMissions] = useState<Mission[]>([]);
   const [validationAssignments, setValidationAssignments] = useState<ValidationAssignment[]>([]);
+  const [faceChecksRefresh,setFaceChecksRefresh]=useState(0);
   const [activeValidation, setActiveValidation] = useState<ValidationAssignment | null>(null);
   const [collections, setCollections] = useState<any[]>([]);
   const [activeMission, setActiveMission] = useState<Mission | null>(null);
@@ -269,6 +271,7 @@ export default function App() {
 
   async function refreshAssignmentsAndMissions() {
     if (!user) return;
+    setFaceChecksRefresh(value=>value+1);
     setMissionsLoading(true);
     setRefreshing(true);
     setConnectionError("");
@@ -706,6 +709,8 @@ export default function App() {
           </section>
           {missionsLoading && <p className="empty-text">Loading assigned missions…</p>}
           {connectionError && <div className="mobile-error"><strong>Connection problem</strong><p>{connectionError}</p><button onClick={() => setMissionsRefresh((value) => value + 1)}>Try again</button></div>}
+          {user?.role==='field_user'&&<FaceVerificationWork key={user.id} send={apiFetch} refresh={faceChecksRefresh}
+            queue={async data=>{const payload=data as {submissionId:string};await queueSubmission(user.id,'/api/app?action=face-verification-submit',payload,payload.submissionId);}}/>}
           {!missionsLoading && !connectionError && missions.length === 0 && sortedValidations.length === 0 && <p className="empty-text">No missions or validation tasks assigned to you yet.</p>}
           {sortedValidations.length > 0 && (
             <section className="validation-task-section">

@@ -1,5 +1,6 @@
 import { env } from "cloudflare:workers";
 import { setupReceipts, reconcileWhatsAppReceipts } from '../../../operations-store';
+import {matchesConnectivityReceipt} from '../../../whatsapp-connectivity.mjs';
 
 function configuredVerifyToken() {
   return String((env as any).WHATSAPP_VERIFY_TOKEN || '');
@@ -38,16 +39,18 @@ export async function POST(request: Request) {
   if (!phoneId) return Response.json({error:'WhatsApp phone is not configured'},{status:503});
   try {
     await setupReceipts();
+    const ready = await env.DB.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='notification_jobs'").first();
     for (const entry of payload.entry) for (const change of Array.isArray(entry.changes) ? entry.changes : []) {
-      if (change.field !== 'messages' || String(change.value?.metadata?.phone_number_id) !== phoneId) continue;
+      const senderId=String(change.value?.metadata?.phone_number_id??'');
+      if (change.field !== 'messages' || !senderId) continue;
       for (const status of Array.isArray(change.value?.statuses) ? change.value.statuses : []) {
         if (!['sent','delivered','read','failed'].includes(status.status) || typeof status.id !== 'string' || !/^\d{6,18}$/.test(String(status.recipient_id)) || !Number.isFinite(Number(status.timestamp)) || Number(status.timestamp)<=0) continue;
+        if(senderId!==phoneId&&(!ready||!await matchesConnectivityReceipt(env.DB,senderId,status)))continue;
         const column = `${status.status}_at`;
         await env.DB.prepare(`INSERT INTO whatsapp_receipts(provider_id,recipient,${column},error,received_at) VALUES(?,?,?,?,?)
           ON CONFLICT(provider_id) DO UPDATE SET ${column}=MIN(COALESCE(whatsapp_receipts.${column},excluded.${column}),excluded.${column}),error=CASE WHEN excluded.error!='' THEN excluded.error ELSE whatsapp_receipts.error END,received_at=MAX(whatsapp_receipts.received_at,excluded.received_at)
           WHERE whatsapp_receipts.recipient=excluded.recipient`).bind(status.id,String(status.recipient_id),Number(status.timestamp)*1000,status.errors ? JSON.stringify(status.errors).slice(0,1500) : '',Date.now()).run();
         // Retain the receipt even if startup has not created the outbound table yet.
-        const ready = await env.DB.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='notification_jobs'").first();
         if (ready) await reconcileWhatsAppReceipts(status.id);
       }
     }

@@ -42,6 +42,7 @@ export default function Operations({projectId,boards,role,initialSection='notifi
   const [exporting,setExporting] = useState(false);
   const [planId,setPlanId] = useState('');
   const [month,setMonth] = useState(new Date().toISOString().slice(0,7));
+  const sectionGuidance:Record<Section,string>={notifications:'Check who received campaign messages and which deliveries need follow-up.',issues:'Assign, resolve and verify issues found during field visits.',bookings:'Review reserved billboard faces and manage campaign dates.',costs:'Compare the planned budget with recorded campaign spending.',history:'See when a record changed, who changed it and what was updated.'};
   const notificationScope=role==='admin'&&(!projectId||scope==='all')?'all':'project';
   const canShow=Boolean(projectId)||(section==='notifications'&&notificationScope==='all');
   const params=new URLSearchParams({projectId:String(projectId||0),section,assetId});
@@ -106,7 +107,7 @@ export default function Operations({projectId,boards,role,initialSection='notifi
     const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));const link=document.createElement('a');link.href=url;link.download='budget-actual-costs.csv';link.click();URL.revokeObjectURL(url);
   }
   return <section className="ops-page">
-    <header className="ops-heading"><div><h2>Project operations</h2><p>Delivery, field follow-up, reservations and spending.</p></div><button className="text-button" disabled={busy} onClick={()=>setRevision(value=>value+1)}>Refresh</button></header>
+    <header className="ops-heading"><div><h2>Project operations</h2><p>{sectionGuidance[section]}</p></div><button className="text-button" disabled={busy} onClick={()=>setRevision(value=>value+1)}>{busy?'Refreshing…':'Refresh'}</button></header>
     <nav className="ops-tabs" aria-label="Operations sections">{((readOnly?['issues','bookings','costs']:['notifications','issues','bookings','costs','history']) as Section[]).map(item=><button key={item} aria-current={item===section?'page':undefined} onClick={()=>setSection(item)}>{{notifications:'Message delivery',issues:'Issue resolution',bookings:'Booking calendar',costs:'Budget & actuals',history:'Activity history'}[item]}</button>)}</nav>
     {!canShow?<p className="empty-state">Choose one project from the project selector to manage its operations.</p>:<>
       {error&&<p role="alert" className="ops-error">{error}</p>}

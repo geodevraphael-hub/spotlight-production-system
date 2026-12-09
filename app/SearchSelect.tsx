@@ -1,6 +1,6 @@
 "use client";
 
-import { Children, isValidElement, useEffect, useMemo, useRef, useState } from "react";
+import { Children, isValidElement, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { ChevronDown, Search } from "lucide-react";
 
@@ -52,19 +52,22 @@ export default function SearchSelect({ value, defaultValue, onChange, onFocus, n
 
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [activeIndex, setActiveIndex] = useState(-1);
+  const listId=useId();
   const container = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const activeRef = useRef<HTMLButtonElement>(null);
   const mirror = useRef<HTMLSelectElement>(null);
 
   useEffect(() => {
     if (!open) return;
     const outside = (event: PointerEvent) => { if (!container.current?.contains(event.target as Node)) setOpen(false); };
-    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") setOpen(false); };
     document.addEventListener("pointerdown", outside);
-    document.addEventListener("keydown", escape);
     searchRef.current?.focus();
-    return () => { document.removeEventListener("pointerdown", outside); document.removeEventListener("keydown", escape); };
+    return () => document.removeEventListener("pointerdown", outside);
   }, [open]);
+  useEffect(()=>{if(open&&activeIndex>=0)activeRef.current?.scrollIntoView({block:"nearest",inline:"nearest"});},[open,activeIndex]);
 
   const selected = options.find((option) => option.value === current);
   const filtered = query ? options.filter((option) => option.label.toLowerCase().includes(query.toLowerCase())) : options;
@@ -76,10 +79,18 @@ export default function SearchSelect({ value, defaultValue, onChange, onFocus, n
     onChange?.({ target: { value: next }, currentTarget: { value: next }, value: next });
     // Keep the hidden native select in sync so its constraint validation reflects the pick.
     if (mirror.current) mirror.current.value = next;
+    triggerRef.current?.focus();
+  }
+  function reveal() {
+    setQuery("");
+    setActiveIndex(-1);
+    setOpen(true);
   }
 
   return (
-    <div className={`search-select${disabled ? " search-select--disabled" : ""}${className ? ` ${className}` : ""}`} ref={container}>
+    <div className={`search-select${disabled ? " search-select--disabled" : ""}${className ? ` ${className}` : ""}`} ref={container}
+      onBlur={event=>{if(!event.currentTarget.contains(event.relatedTarget))setOpen(false);}}
+      onKeyDown={event=>{if(open&&event.key==="Escape"){event.stopPropagation();setOpen(false);triggerRef.current?.focus();}}}>
       {/* A real, focusable-but-hidden native select preserves FormData submission and required validation. */}
       <select
         ref={mirror}
@@ -95,34 +106,52 @@ export default function SearchSelect({ value, defaultValue, onChange, onFocus, n
         {children}
       </select>
       <button
+        ref={triggerRef}
         type="button"
         className="search-select-trigger"
         disabled={disabled}
         aria-haspopup="listbox"
         aria-expanded={open}
+        aria-controls={open?listId:undefined}
         aria-label={ariaLabel}
         onFocus={onFocus}
-        onClick={() => { onFocus?.(); setOpen((value) => !value); }}
+        onClick={() => { onFocus?.(); if(open)setOpen(false);else reveal(); }}
+        onKeyDown={event=>{if(!open&&(event.key==="ArrowDown"||event.key==="ArrowUp")){event.preventDefault();reveal();}}}
       >
         <span className={selected && selected.value !== "" ? "" : "search-select-placeholder"}>{selected ? selected.label : (options[0]?.label ?? "Select")}</span>
         <ChevronDown size={14} aria-hidden="true" />
       </button>
       {open && (
-        <div className="search-select-panel" role="listbox" aria-label={ariaLabel}>
+        <div className="search-select-panel">
           <div className="search-select-search">
             <Search size={14} aria-hidden="true" />
-            <input ref={searchRef} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search…" aria-label="Filter options" />
+            <input ref={searchRef} value={query} onChange={event=>{setQuery(event.target.value);setActiveIndex(-1);}} placeholder="Search options" aria-label={ariaLabel?`Filter ${ariaLabel.toLowerCase()}`:"Filter options"}
+              role="combobox" aria-autocomplete="list" aria-controls={listId} aria-expanded="true" aria-activedescendant={filtered[activeIndex]?`${listId}-${activeIndex}`:undefined}
+              onKeyDown={event=>{
+                if(event.key==="ArrowDown"||event.key==="ArrowUp"){
+                  event.preventDefault();
+                  const next=filtered.map((option,index)=>option.disabled?-1:index).filter(index=>index!==-1);
+                  if(!next.length)return;
+                  const from=next.indexOf(activeIndex);
+                  setActiveIndex(next[from<0?(event.key==="ArrowDown"?0:next.length-1):(from+(event.key==="ArrowDown"?1:-1)+next.length)%next.length]);
+                }
+                if(event.key==="Enter"){
+                  event.preventDefault();
+                  const choice=filtered[activeIndex]??filtered.find(option=>!option.disabled);
+                  if(choice&&!choice.disabled)choose(choice.value);
+                }
+              }}/>
           </div>
-          <ul>
-            {filtered.map((option) => (
-              <li key={option.value}>
-                <button type="button" role="option" aria-selected={option.value === current} disabled={option.disabled} className={option.value === current ? "is-selected" : undefined} onClick={() => choose(option.value)}>
+          <ul id={listId} role="listbox" aria-label={ariaLabel||"Options"}>
+            {filtered.map((option,index) => (
+              <li key={option.value} role="presentation">
+                <button ref={index===activeIndex?activeRef:undefined} id={`${listId}-${index}`} type="button" role="option" aria-selected={option.value === current} disabled={option.disabled} tabIndex={-1} className={`${option.value === current ? "is-selected" : ""} ${index===activeIndex?"is-keyboard-active":""}`} onClick={() => choose(option.value)}>
                   {option.label || "—"}
                 </button>
               </li>
             ))}
-            {filtered.length === 0 && <li className="search-select-empty">No matches</li>}
           </ul>
+          {filtered.length===0&&<p className="search-select-empty" role="status">No matching options</p>}
         </div>
       )}
     </div>

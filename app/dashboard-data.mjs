@@ -1,7 +1,7 @@
 import {historySource} from './history-report.mjs';
 import {installationCount} from './asset-register.mjs';
 import {assetBookings} from './asset-booking.mjs';
-import {validCoordinates} from './operations-rules.mjs';
+import {otherActiveFlights} from './flight-occupancy.mjs';
 const DAY=86400000;
 export const eatDay=ms=>new Date(ms+10800000).toISOString().slice(0,10);
 const dayNumber=ms=>Date.parse(eatDay(ms))/DAY;
@@ -44,7 +44,7 @@ export function dashboardInventory(inventory,schedules,projectId,now=Date.now())
   areas:[...areas].map(([label,value])=>({label,value})).sort((a,b)=>b.value-a.value||a.label.localeCompare(b.label))};
 }
 export async function projectDashboard(db,projectId,now=Date.now()){
- const [inventory,schedules,validations,collections,messages,activity,trend,bookings]=await Promise.all([
+ const [inventory,schedules,validations,collections,messages,activity,trend,bookings,external]=await Promise.all([
   db.prepare(`SELECT i.id inventoryDbId,json_extract(i.data,'$.id') id,json_extract(i.data,'$.lat') lat,json_extract(i.data,'$.lng') lng,json_extract(i.data,'$.street') street,
    json_extract(i.data,'$.projectId') projectId,json_extract(i.data,'$.district') district,
    json_extract(i.data,'$.mediaType') mediaType,json_extract(i.data,'$.faces') faces,
@@ -64,10 +64,26 @@ export async function projectDashboard(db,projectId,now=Date.now()){
   db.prepare(`${historySource} SELECT id,event,actor,billboard,project_name,created_at FROM history ORDER BY created_at DESC,id DESC LIMIT 8`).bind(projectId).all(),
   db.prepare(`SELECT date(created_at/1000,'unixepoch','+3 hours') day,count(*) value FROM asset_activity
    WHERE project_id=? AND created_at>=? AND created_at<=? GROUP BY day ORDER BY day`).bind(projectId,Date.parse(eatDay(now)+'T00:00:00+03:00')-13*DAY,now).all(),
-  assetBookings(db,now),
+  assetBookings(db,now,projectId),
+  otherActiveFlights(db,projectId,now),
  ]);
  const trendMap=new Map(trend.results.map(r=>[r.day,r.value]));
- return {...dashboardInventory(inventory.results.filter(b=>validCoordinates(b.lat,b.lng)).map(b=>({...b,sourceAttributes:JSON.parse(b.sourceAttributes||'{}'),...bookings.get(b.inventoryDbId)})),schedules.results,projectId,now),projectId,generatedAt:now,
+ const occupiedElsewhere=inventory.results.filter(b=>external.has(b.inventoryDbId)).map(b=>({inventoryId:b.inventoryDbId,name:b.street||`Billboard ${b.id}`}));
+ return {...dashboardInventory(inventory.results.map(b=>({...b,sourceAttributes:JSON.parse(b.sourceAttributes||'{}'),...bookings.get(b.inventoryDbId)})),schedules.results,projectId,now),projectId,generatedAt:now,occupiedElsewhere,
   validations:validations.results,collections:collections.results,messages:messages.results,activity:activity.results,
   trend:Array.from({length:14},(_,i)=>{const day=eatDay(now-(13-i)*DAY);return {day,value:trendMap.get(day)||0};})};
+}
+
+export async function portfolioDashboard(db,user,now=Date.now()){
+ const permission=user.role==='admin'?'':`WHERE EXISTS (
+  SELECT 1 FROM projects p WHERE (p.created_by=? OR EXISTS (SELECT 1 FROM project_users pu WHERE pu.project_id=p.id AND pu.user_id=?))
+  AND (p.id=COALESCE(json_extract(i.data,'$.projectId'),1) OR EXISTS(SELECT 1 FROM inventory_projects ip WHERE ip.inventory_id=i.id AND ip.project_id=p.id)))`;
+ const result=await db.prepare(`SELECT COALESCE(json_extract(i.data,'$.mediaType'),'other') type,COUNT(*) value FROM inventory i ${permission} GROUP BY 1`)
+  .bind(...(permission?[user.id,user.id]:[])).all();
+ const byType=new Map(result.results.map(r=>[r.type,r.value]));
+ const total=result.results.reduce((sum,r)=>sum+r.value,0);
+ const types=boardTypes.map(([id,label])=>({id,label,boards:byType.get(id)||0}));
+ const other=total-types.reduce((sum,r)=>sum+r.boards,0);
+ if(other)types.push({id:'other',label:'Other / not recorded',boards:other});
+ return {projectId:0,generatedAt:now,total,types};
 }

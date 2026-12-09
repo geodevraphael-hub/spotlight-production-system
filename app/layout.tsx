@@ -7,6 +7,7 @@ import "./planning-decision.css";
 import "./map-symbols.css";
 import "./typography.css";
 import "./inventory-workspace.css";
+import "./spotlight-studio.css";
 
 export const metadata: Metadata = {
   title: "Spotlight OOH",

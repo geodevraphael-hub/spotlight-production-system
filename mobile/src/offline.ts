@@ -18,8 +18,8 @@ export const cached=<T>(key:string)=>run<T>('cache','readonly',store=>store.get(
 export const cache=(key:string,value:any)=>run('cache','readwrite',store=>store.put(value,key));
 export const pending=async(owner:number)=>(await run<Pending[]>('queue','readonly',store=>store.getAll())).filter(item=>item.owner===owner);
 let syncing=false;
-export async function queueSubmission(owner:number,path:string,body:any) {
-  const id=crypto.randomUUID();
+export async function queueSubmission(owner:number,path:string,body:any,existingId?:string) {
+  const id=existingId||crypto.randomUUID();
   await run('queue','readwrite',store=>store.put({id,owner,path,body:{...body,submissionId:id},createdAt:Date.now()}));
   return id;
 }
