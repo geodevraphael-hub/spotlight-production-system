@@ -9,12 +9,12 @@ const fixture={project:'Airport Road',location:'Terminal Gate\nMjini',dimension:
   startAt:Date.parse(province),endAt:duration,days:14,photoAssetId:65};
 const job=(payload=utilityFlight(fixture))=>({id:'d074c00f-51b3-4af8-8532-f68d6168b6fe',project_id:15,recipient:'255700000002',payload});
 const image='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==';
-const mock=({sender='APPROVED',category='UTILITY',photoStatus='APPROVED',uploadFails=false,sendFails=false}={})=>{
+const mock=({sender='APPROVED',senderName='Spotlight Tz',category='UTILITY',photoStatus='APPROVED',uploadFails=false,sendFails=false}={})=>{
  const record={messages:[],uploads:0};
  const network=async (url,options)=>{
    const path=new URL(url);
    assert.equal(path.hostname,'graph.facebook.com');
-   if(path.pathname.endsWith(utilitySenderId))return Response.json({status:'CONNECTED',name_status:sender,verified_name:'Spotlight OOH'});
+   if(path.pathname.endsWith(utilitySenderId))return Response.json({status:'CONNECTED',name_status:sender,verified_name:senderName});
    if(path.pathname.endsWith('/message_templates')){
      assert.match(path.pathname,new RegExp(utilityAccountId));
      const item=Object.values(specs).find(spec=>spec.name===path.searchParams.get('name'));
@@ -50,7 +50,7 @@ test('flight, removal and grouped due reminders render operational data with saf
 });
 
 test('unapproved name and Marketing category block Utility sends with no fallback',async()=>{
- for(const state of [{sender:'PENDING_REVIEW'},{category:'MARKETING'}]){
+ for(const state of [{sender:'PENDING_REVIEW'},{sender:'AVAILABLE_WITHOUT_REVIEW'},{senderName:'Spotlight OOH'},{category:'MARKETING'}]){
    const {record,network}=mock(state);
    const result=await utilityDispatcher({token:'fake',loadPhoto:()=>image,network})(job());
    assert.equal(result.sent,false); assert.equal(result.permanent,true);

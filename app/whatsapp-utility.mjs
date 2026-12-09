@@ -3,6 +3,7 @@ import templates from './whatsapp-utility-templates.json' with {type:'json'};
 export const utilityKind = 'meta-flight-utility';
 export const utilityAccountId = '1465816745067184';
 export const utilitySenderId = '1562145863638314';
+const senderDisplayName = 'Spotlight Tz';
 const graph = 'https://graph.facebook.com/v21.0/';
 const language = 'en_US';
 const prefix = 'spotlight-flight-utility:';
@@ -106,8 +107,8 @@ export function utilityDispatcher({token,loadPhoto,network=fetch}) {
     let mediaId='';
     try{
       const sender=await ready(utilitySenderId+'?fields=status,verified_name,name_status',result=>result);
-      if(sender.status!=='CONNECTED'||sender.name_status!=='APPROVED'||sender.verified_name!=='Spotlight OOH')
-        return failed('Meta has not activated the approved Spotlight OOH sender name.',{permanent:true});
+      if(sender.status!=='CONNECTED'||sender.name_status!=='APPROVED'||sender.verified_name!==senderDisplayName)
+        return failed(`Meta has not activated the approved ${senderDisplayName} sender name.`,{permanent:true});
       if(key==='flighted' && Number.isSafeInteger(payload.photoAssetId) && payload.photoAssetId>0) {
         // Failure before sending is safe to fall back from; a message with unknown delivery is not.
         if(await approved('flightedPhoto').catch(()=>false))mediaId=await upload(job.project_id,payload.photoAssetId);
