@@ -109,6 +109,7 @@ const wrapper={prepare(sql){let values=[];return {bind(...parameters){values=par
 globalThis.__testEnv={DB:wrapper};
 globalThis.__testUser={id:1,name:'Admin',role:'admin'};
 const rulesUrl=new URL('../app/operations-rules.mjs',import.meta.url).href;
+const utilityUrl=JSON.stringify(new URL('../app/whatsapp-utility.mjs',import.meta.url).href);
 const compile=source=>'data:text/javascript;base64,'+Buffer.from(ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText).toString('base64');
 const storeSource=(await readFile(new URL('../app/operations-store.ts',import.meta.url),'utf8')).replace("import { env } from 'cloudflare:workers';",'const env=globalThis.__testEnv;').replace("'./operations-rules.mjs'",JSON.stringify(rulesUrl)).replace("'./initialize-once.mjs'",JSON.stringify(new URL('../app/initialize-once.mjs',import.meta.url).href));
 const auditUrl=new URL('../app/activity-audit.mjs',import.meta.url).href;
@@ -281,7 +282,7 @@ test('issue work requires owner evidence and admin approval',async()=>{
 
 test('WhatsApp signed callbacks survive races, duplicates and out-of-order delivery',async()=>{
   const source=(await readFile(new URL('../app/api/whatsapp/webhook/route.ts',import.meta.url),'utf8')).replace('import { env } from "cloudflare:workers";','const env=globalThis.__testEnv;').replace("'../../../operations-store'",JSON.stringify(storeUrl)).replace("'../../../whatsapp-connectivity.mjs'",JSON.stringify(new URL('../app/whatsapp-connectivity.mjs',import.meta.url).href));
-  const webhook=await import(compile(source));
+  const webhook=await import(compile(source.replace("'../../../whatsapp-utility.mjs'",utilityUrl)));
   globalThis.__testEnv.WHATSAPP_PHONE_NUMBER_ID='phone-test';
   const body=(id,status,phone='phone-test',recipient='255700000002')=>JSON.stringify({object:'whatsapp_business_account',entry:[{changes:[{field:'messages',value:{metadata:{phone_number_id:phone},statuses:[{id,status,recipient_id:recipient,timestamp:'1792300000'}]}}]}]});
   const payload=body('receipt-test','delivered');
@@ -311,6 +312,14 @@ test('WhatsApp signed callbacks survive races, duplicates and out-of-order deliv
     return {sent:true,providerId:'early-provider-id'};
   });
   assert.equal(database.prepare("SELECT status FROM notification_jobs WHERE event_key='early-receipt'").get().status,'read');
+  const utility=await import(new URL('../app/whatsapp-utility.mjs',import.meta.url).href);
+  await store.enqueue('whatsapp','255700000002','Flight Utility',
+    {kind:utility.utilityKind,senderId:utility.utilitySenderId},{projectId:1,eventKey:'flight-utility-receipt'});
+  database.exec("UPDATE notification_jobs SET provider_id='wamid.utility-fixture',status='accepted' WHERE event_key='flight-utility-receipt'");
+  await receipt(body('wamid.utility-fixture','delivered',utility.utilitySenderId,'255700000009'));
+  assert.equal(database.prepare("SELECT status FROM notification_jobs WHERE event_key='flight-utility-receipt'").get().status,'accepted');
+  await receipt(body('wamid.utility-fixture','delivered',utility.utilitySenderId));
+  assert.equal(database.prepare("SELECT status FROM notification_jobs WHERE event_key='flight-utility-receipt'").get().status,'delivered');
   // A signed receipt for a different recipient must not update this user's job.
   await store.enqueue('whatsapp','255700000003','Recipient isolation',{}, {projectId:1,eventKey:'isolated-receipt'});
   database.exec("UPDATE notification_jobs SET status='accepted',provider_id='wrong-recipient' WHERE event_key='isolated-receipt'");
@@ -373,7 +382,7 @@ test('Meta-only recipient batches use an approved account template and queue exa
       .replace('import { env } from "cloudflare:workers";','const env=globalThis.__testEnv;')
       .replace("'../../../operations-store'",JSON.stringify(storeUrl))
       .replace("'../../../whatsapp-connectivity.mjs'",JSON.stringify(new URL('../app/whatsapp-connectivity.mjs',import.meta.url).href));
-    const webhook=await import(compile(source));
+    const webhook=await import(compile(source.replace("'../../../whatsapp-utility.mjs'",utilityUrl)));
     const keyHash=await crypto.subtle.importKey('raw',new TextEncoder().encode(globalThis.__testEnv.WHATSAPP_APP_SECRET),{name:'HMAC',hash:'SHA-256'},false,['sign']);
     const provider='wamid.test-alt-receipt';
     const incoming=async (from,to,callback)=>{

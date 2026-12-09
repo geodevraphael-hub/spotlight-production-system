@@ -10,6 +10,7 @@ import {populateLocations} from '../../automatic-location.mjs';
 import { auditedDatabase } from '../../activity-audit.mjs';
 import { setupOperations, enqueue, deliverJobs, type DeliveryContext } from '../../operations-store';
 import {connectivityKind,queueConnectivityTest,sendConnectivityTest} from '../../whatsapp-connectivity.mjs';
+import {utilityDispatcher,utilityFlight,utilityKind,utilityPreview,utilityReminder} from '../../whatsapp-utility.mjs';
 import { validCoordinates, dayKey } from '../../operations-rules.mjs';
 import {setupBillboardRegister,registerProjectImport,billboardRegisterQuality} from '../../billboard-register.mjs';
 import {registerAudit,registerAuditDetail,decideRegisterMatch} from '../../register-audit.mjs';
@@ -58,11 +59,6 @@ function splitContacts(value: string) {
     .split(/[,\n;]/)
     .map((item) => item.trim())
     .filter(Boolean);
-}
-
-function whatsappLink(phone: string, message: string) {
-  const digits = phone.replace(/[^\d]/g, "");
-  return digits ? `https://wa.me/${digits}?text=${encodeURIComponent(message)}` : "";
 }
 
 function whatsappDigits(phone: string) {
@@ -339,8 +335,28 @@ async function rawResendEmail(to: string[], subject: string, html: string) {
   return { sent: to.length, providerId, response: text };
 }
 
-async function sendWhatsAppText(to: string, message: string, options: { previewUrl?: boolean } = {}, context: DeliveryContext = {}) {
-  return enqueue('whatsapp',whatsappDigits(to),'WhatsApp notification',{message,...options},context);
+async function sendWhatsAppUtility(subject: string, phones: string[], payload: ReturnType<typeof utilityFlight> | ReturnType<typeof utilityReminder>, context: DeliveryContext) {
+  const message=utilityPreview(payload);
+  return Promise.all([...new Set(phones.map(whatsappDigits).filter(Boolean))]
+    .map(phone=>enqueue('whatsapp',phone,subject,{...payload,message},context)));
+}
+async function utilityBillboardPhoto(projectId: number, inventoryId: number) {
+  if(!Number.isSafeInteger(projectId)||projectId<1||!Number.isSafeInteger(inventoryId)||inventoryId<1)return '';
+  const row=await env.DB.prepare(`SELECT json_extract(i.data,'$.photoUrl') photo, json_extract(i.data,'$.photoOriginalUrl') original
+    FROM inventory i WHERE i.id=? AND i.id IN (${projectInventoryIds})`)
+    .bind(inventoryId,projectId,projectId).first<{photo:string|null;original:string|null}>();
+  for(const value of [row?.photo,row?.original]){
+    if(value?.startsWith('data:image/'))return value;
+    if(!value?.startsWith('/api/app?action=shared-lamppost-photo&'))continue;
+    const photoUrl=new URL(value,'https://spotlight.co.tz');
+    const id=Number(photoUrl.searchParams.get('id'));
+    if(!Number.isSafeInteger(id)||id<1||Number(photoUrl.searchParams.get('assetId'))!==inventoryId)continue;
+    const shared=await env.DB.prepare(`SELECT photo_data FROM shared_lamppost_photos
+      WHERE id=? AND project_id=? AND EXISTS(SELECT 1 FROM json_each(asset_ids) WHERE value=?)`)
+      .bind(id,projectId,inventoryId).first<{photo_data:string}>();
+    if(shared?.photo_data)return shared.photo_data;
+  }
+  return '';
 }
 async function sendSmsText(to: string, message: string, context: DeliveryContext = {}) {
   return enqueue('sms',smsDigits(to),'SMS notification',{message},context);
@@ -350,8 +366,10 @@ async function sendResendEmail(to: string[], subject: string, html: string, cont
   return {sent:0,queued:to.length,skipped:!to.length};
 }
 export async function processNotifications() {
+  const utility=utilityDispatcher({token:runtimeSecret('WHATSAPP_ACCESS_TOKEN'),loadPhoto:utilityBillboardPhoto});
   return deliverJobs(job => job.channel === 'email' ? rawResendEmail([job.recipient],job.subject,job.payload.html) : job.channel === 'sms' ? rawSmsText(job.recipient,job.payload.message)
-    : job.payload?.kind===connectivityKind ? sendConnectivityTest(job,runtimeSecret('WHATSAPP_ACCESS_TOKEN')) : rawWhatsAppText(job.recipient,job.payload.message,job.payload));
+    : job.payload?.kind===connectivityKind ? sendConnectivityTest(job,runtimeSecret('WHATSAPP_ACCESS_TOKEN'))
+    : job.payload?.kind===utilityKind ? utility(job) : rawWhatsAppText(job.recipient,job.payload.message,job.payload));
 }
 
 async function recordNotificationAudit(entry: {
@@ -766,11 +784,9 @@ async function runFlightExpiryReminderCheck(projectId = 0, createdBy: number | n
       createdBy,
       createdAt: now,
     });
-    const whatsapp = await Promise.all(phones.map(async (phone) => ({
-      phone,
-      link: whatsappLink(phone, message),
-      api: await sendWhatsAppText(phone, message,{},context),
-    })));
+    const whatsapp = await sendWhatsAppUtility(subject,phones,utilityReminder(projectName,items.map(item=>({
+      location:billboardSpecificLocation(item), days:Number(item.remainingDays),endAt:item.end_at,
+    }))),context);
     allWhatsapp.push(...whatsapp.map((item) => ({ ...item, projectId: currentProjectId })));
     const sms = await Promise.all(phones.map(async (phone) => {
       const smsResult: any = await sendSmsText(phone, message,context);
@@ -1986,10 +2002,12 @@ export async function POST(request: Request) {
     const flightedAssetIds = assetIds.filter((assetId: number) => previousByAsset.get(Number(assetId))?.flight_status !== 'flighted');
     const deflightedAssetIds = assetIds.filter((assetId) => ["flighted","expired"].includes(previousByAsset.get(assetId)?.flight_status) && flightStatus === "deflighted");
     const scheduleWrites=[];
+    const datesByAsset=new Map<number,{startAt:number|null;endAt:number|null}>();
     for (const assetId of assetIds) {
       const previous = previousByAsset.get(Number(assetId));
       const effectiveStart=flightStatus==='deflighted'&&previous?previous.start_at:body.startAt?startAt:previous?.flight_status==='flighted'?previous.start_at:startAt;
       const effectiveEnd=flightStatus==='deflighted'&&previous?previous.end_at:body.endAt?endAt:effectiveStart&&durationDays?effectiveStart+durationDays*86400000:null;
+      datesByAsset.set(assetId,{startAt:effectiveStart,endAt:effectiveEnd});
       scheduleWrites.push(db.prepare("INSERT INTO flight_schedules (project_id,asset_id,stage,flight_status,start_at,end_at,duration_days,reminder_days,note,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(project_id,asset_id) DO UPDATE SET stage=excluded.stage,flight_status=excluded.flight_status,start_at=excluded.start_at,end_at=excluded.end_at,duration_days=excluded.duration_days,reminder_days=excluded.reminder_days,note=excluded.note,created_by=excluded.created_by,updated_at=excluded.updated_at")
         .bind(projectId, assetId, stage, flightStatus, effectiveStart, effectiveEnd, flightStatus==='deflighted'&&previous?previous.duration_days:durationDays, reminderDays, note, user.id, now, now));
       const target=targetsByAsset.get(assetId);
@@ -2010,7 +2028,7 @@ export async function POST(request: Request) {
       `).bind(projectId, projectId).all<{ data: string }>();
       const items = inventory.results.map((row) => JSON.parse(row.data)).filter((item) => flightedAssetIds.includes(Number(item.id)));
       const projectName = project?.name ?? "project";
-      const fallbackItems = items.length ? items : assetIds.map((assetId) => ({ id: assetId }));
+      const fallbackItems = items.length ? items : flightedAssetIds.map((assetId) => ({ id: assetId }));
       for (const item of items.length ? items : [{}]) {
         const subject = flightNotificationSubject(item);
         const emailResult: any = await sendResendEmail(emails, subject, flightNotificationHtml([item], projectName, startAt, durationDays, endAt, note),{projectId,assetId:item.id,eventKey:`flighted:${projectId}:${item.id}:${now}`});
@@ -2047,12 +2065,14 @@ export async function POST(request: Request) {
           createdAt: now,
         });
       }
-      const message = `Please be informed that ${fallbackItems.length} billboard(s) have been successfully flighted for about ${durationDays || "open"} day(s) in ${projectName}. Expiry: ${endAt ? new Date(endAt).toLocaleDateString("en-GB") : "Not set"}.`;
-      const whatsapp = await Promise.all(phones.map(async (phone) => ({
-        phone,
-        link: whatsappLink(phone, message),
-        api: await sendWhatsAppText(phone, message,{},{projectId,eventKey:`flighted:${projectId}:${now}`}),
-      })));
+      const whatsapp = [];
+      for (const item of fallbackItems) whatsapp.push(...await sendWhatsAppUtility(
+        flightNotificationSubject(item),phones,utilityFlight({
+          project:projectName,location:billboardSpecificLocation(item),dimension:billboardDimension(item),
+          vendor:attrValue(item,["vendor","owner","VENDOR"],"Vendor not recorded"),
+          ...datesByAsset.get(Number(item.id)),days:durationDays,photoAssetId:targetsByAsset.get(Number(item.id))?.id,
+        }),{projectId,assetId:Number(item.id),eventKey:`flighted:${projectId}:${item.id}:${now}`},
+      ));
       await processNotifications();
       return json({ ok: true, whatsapp, sms: { billboards: fallbackItems.length, recipients: phones.length } });
     }
@@ -2109,12 +2129,13 @@ export async function POST(request: Request) {
           createdAt: now,
         });
       }
-      const message = `Please be informed that ${fallbackItems.length} billboard(s) have been successfully deflighted and marked as deflighted in ${projectName}.`;
-      const whatsapp = await Promise.all(phones.map(async (phone) => ({
-        phone,
-        link: whatsappLink(phone, message),
-        api: await sendWhatsAppText(phone, message,{},{projectId,eventKey:`deflighted:${projectId}:${now}`}),
-      })));
+      const whatsapp = [];
+      for (const item of fallbackItems) whatsapp.push(...await sendWhatsAppUtility(
+        unflightNotificationSubject(item),phones,utilityFlight({
+          project:projectName,location:billboardSpecificLocation(item),dimension:billboardDimension(item),
+          vendor:attrValue(item,["vendor","owner","VENDOR"],"Vendor not recorded"),removedAt:now,
+        }),{projectId,assetId:Number(item.id),eventKey:`deflighted:${projectId}:${item.id}:${now}`},
+      ));
       await processNotifications();
       return json({ ok: true, whatsapp, sms: { billboards: fallbackItems.length, recipients: phones.length, details: smsResults } });
     }

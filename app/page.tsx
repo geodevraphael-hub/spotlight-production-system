@@ -1690,10 +1690,8 @@ export default function Home() {
     if (selected && assetIds.includes(selected.id)) {
       setSelected({ ...selected, flightStatus: effectiveFlightStatus, flightStage: flightDraft.stage, flightExpiry: endAt });
     }
-    if (data.whatsapp?.length) {
-      window.open(data.whatsapp[0].link, "_blank", "noopener,noreferrer");
-    }
-    setImportMessage(`${assetIds.length} billboard(s) flight schedule updated`);
+    const queuedWhatsApp=Number(data.whatsapp?.length)||0;
+    setImportMessage(`${assetIds.length} billboard(s) flight schedule updated${queuedWhatsApp ? " · WhatsApp queued; see Operations for delivery" : ""}`);
     window.setTimeout(() => setImportMessage(""), 3000);
   }
 
@@ -1780,7 +1778,6 @@ export default function Home() {
       body: JSON.stringify({ projectId: currentProjectId }),
     });
     const data = await response.json();
-    if (data.whatsapp?.length) window.open(data.whatsapp[0].link, "_blank", "noopener,noreferrer");
     const smsRecipients = Array.isArray(data.sms) ? data.sms.length : 0;
     setImportMessage(`${data.sent ?? 0} billboard(s) checked for automatic deflighting reminders · SMS recipients: ${smsRecipients}`);
     window.setTimeout(() => setImportMessage(""), 3000);

@@ -1,0 +1,28 @@
+{
+  "flighted": {
+    "name": "spotlight_billboard_flight_confirmed",
+    "body": "Billboard flight confirmation for project {{1}}. Please be informed that the billboard at {{2}} ({{3}}), managed by {{4}}, has been flighted. Flight started: {{5}}. Scheduled duration: {{6}}. Scheduled expiry: {{7}}. This confirms the flight recorded in Spotlight.",
+    "examples": ["Airport Road Campaign", "Airport Road, Mjini", "6 × 3 m", "Example Media Ltd", "9 Dec 2026, 09:30 EAT", "14 days", "23 Dec 2026, 09:30 EAT"]
+  },
+  "flightedPhoto": {
+    "name": "spotlight_billboard_flight_photo",
+    "image": true,
+    "body": "Billboard flight confirmation and site photo for project {{1}}. Please be informed that the billboard at {{2}} ({{3}}), managed by {{4}}, has been flighted. Flight started: {{5}}. Scheduled duration: {{6}}. Scheduled expiry: {{7}}. The attached photo shows the billboard recorded for this flight.",
+    "examples": ["Airport Road Campaign", "Airport Road, Mjini", "6 × 3 m", "Example Media Ltd", "9 Dec 2026, 09:30 EAT", "14 days", "23 Dec 2026, 09:30 EAT"]
+  },
+  "deflighted": {
+    "name": "spotlight_billboard_removal_confirmed",
+    "body": "Billboard removal confirmation for project {{1}}. The billboard at {{2}} ({{3}}), managed by {{4}}, was deflighted on {{5}}. Its status is now marked as deflighted in Spotlight.",
+    "examples": ["Airport Road Campaign", "Airport Road, Mjini", "6 × 3 m", "Example Media Ltd", "23 Dec 2026, 10:00 EAT"]
+  },
+  "expiry": {
+    "name": "spotlight_billboard_expiry_digest",
+    "body": "Scheduled billboard removal reminder for project {{1}}. Of the active flights in this reminder, {{2}} are due for removal today and {{3}} are due soon. Schedule summary: {{4}}. Please arrange removal on the scheduled date and record completion in Spotlight Flighting.",
+    "examples": ["Airport Road Campaign", "1", "2", "Airport Road: 23 Dec (today); Mjini Junction: 24 Dec (1 day remaining)"]
+  },
+  "overdue": {
+    "name": "spotlight_billboard_overdue_digest",
+    "body": "Overdue billboard removal notice for project {{1}}. {{2}} active flights have passed their scheduled removal date, {{3}} are due today, and {{4}} are due soon. Schedule summary: {{5}}. Please arrange removal for overdue sites and record completion in Spotlight Flighting.",
+    "examples": ["Airport Road Campaign", "2", "1", "3", "Airport Road: 23 Dec (4 days overdue); Mjini Junction: 26 Dec (1 day overdue)"]
+  }
+}

@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { setupReceipts, reconcileWhatsAppReceipts } from '../../../operations-store';
 import {matchesConnectivityReceipt} from '../../../whatsapp-connectivity.mjs';
+import {matchesUtilityReceipt} from '../../../whatsapp-utility.mjs';
 
 function configuredVerifyToken() {
   return String((env as any).WHATSAPP_VERIFY_TOKEN || '');
@@ -45,7 +46,8 @@ export async function POST(request: Request) {
       if (change.field !== 'messages' || !senderId) continue;
       for (const status of Array.isArray(change.value?.statuses) ? change.value.statuses : []) {
         if (!['sent','delivered','read','failed'].includes(status.status) || typeof status.id !== 'string' || !/^\d{6,18}$/.test(String(status.recipient_id)) || !Number.isFinite(Number(status.timestamp)) || Number(status.timestamp)<=0) continue;
-        if(senderId!==phoneId&&(!ready||!await matchesConnectivityReceipt(env.DB,senderId,status)))continue;
+        if(senderId!==phoneId&&(!ready||(!await matchesConnectivityReceipt(env.DB,senderId,status)
+          && !await matchesUtilityReceipt(env.DB,senderId,status))))continue;
         const column = `${status.status}_at`;
         await env.DB.prepare(`INSERT INTO whatsapp_receipts(provider_id,recipient,${column},error,received_at) VALUES(?,?,?,?,?)
           ON CONFLICT(provider_id) DO UPDATE SET ${column}=MIN(COALESCE(whatsapp_receipts.${column},excluded.${column}),excluded.${column}),error=CASE WHEN excluded.error!='' THEN excluded.error ELSE whatsapp_receipts.error END,received_at=MAX(whatsapp_receipts.received_at,excluded.received_at)
