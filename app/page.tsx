@@ -1,9 +1,7 @@
 "use client";
 import useImageCache,{invalidateImageCache} from './useImageCache';
 import DeleteProjectModal from './DeleteProjectModal';
-import SupportCenter from './SupportCenter';
 import {DEFAULT_DICTIONARIES} from './inventory-dictionaries.mjs';
-import { readWorkspaceLink, workspaceLink, type WorkspacePage } from './workspace-link';
 import SearchSelect from './SearchSelect';
 
 import { lazy, Suspense, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
@@ -1008,19 +1006,15 @@ export default function Home() {
 
   useEffect(() => {
     if (!user) return;
-    const location = readWorkspaceLink(window.location.search);
-    const allProjects = location?.page === "all-projects-map" && ["admin", "viewer"].includes(user.role);
     setProjectsLoaded(false);
     fetch("/api/app?action=projects")
       .then((response) => response.ok ? response.json() : null)
       .then((projectData) => {
       if (projectData?.projects?.length) {
         setProjects(projectData.projects);
-        const linkedProject = projectData.projects.find((project: Project) => project.id === location?.projectId);
-        setCurrentProjectId(allProjects ? 0 : linkedProject?.id ?? projectData.projects[0].id);
+        setCurrentProjectId(projectData.projects[0].id);
       } else {
         setProjects([]);
-        if (allProjects) setCurrentProjectId(0);
       }
       setProjectsLoaded(true);
     }).catch(() => setProjectsLoaded(true));
@@ -1029,37 +1023,9 @@ export default function Home() {
   useEffect(() => {
     // Open Inventory for roles with inventory access; planners start in planning.
     if (user) {
-      const page = readWorkspaceLink(window.location.search)?.page;
-      const canPlan = ["admin", "creator", "planner"].includes(user.role);
-      const canView = canPlan || user.role === "viewer";
       setActiveTab("planner");
       setMapPurpose(["admin", "creator", "viewer"].includes(user.role) ? "inventory" : "planning");
       setPlanOpen(false);
-      switch (page) {
-        case "planner":
-          if (canPlan) setMapPurpose("planning");
-          break;
-        case "dashboard":
-        case "inventory-summary":
-        case "operations":
-        case "costs":
-          if (canView) setActiveTab(page);
-          break;
-        case "flighting":
-        case "tracker":
-        case "reports":
-          if (canPlan) setActiveTab(page);
-          break;
-        case "field":
-          if (user.role === "admin" || user.role === "creator") setActiveTab(page);
-          break;
-        case "settings":
-          if (user.role === "admin") setActiveTab(page);
-          break;
-        case "library":
-          setActiveTab(page);
-          break;
-      }
     }
     setNoProjectsDismissed(false);
   }, [user?.id]);
@@ -3329,10 +3295,6 @@ export default function Home() {
     );
   }
 
-  const supportPage: WorkspacePage = activeTab !== "planner" ? activeTab
-    : isAllProjectsMap ? "all-projects-map"
-    : mapPurpose === "inventory" ? "inventory" : "planner";
-
   return (
     <main className={isSharedView ? "app-shell app-shell--shared-view" : "app-shell"}>
       {user&&user.role!=='admin'&&projectsLoaded&&projects.length===0&&!noProjectsDismissed&&(
@@ -3413,19 +3375,15 @@ export default function Home() {
             </button>
           )}
           {user ? (
-            <div className="header-account-actions">
-              <SupportCenter key={user.id} userId={user.id} isAdmin={user.role === "admin"}
-                pageLink={workspaceLink(supportPage, currentProject?.id)} />
-              <UserMenu
-                initials={user.name.split(" ").map((part) => part[0]).join("").slice(0, 2)}
-                label={user.name}
-                isAdmin={user.role === "admin"}
-                onSettings={() => setActiveTab("settings")}
-                onProfile={() => { setAccount(null); void loadAccountOverview(); setProfileOpen(true); }}
-                onChangePassword={() => setPasswordOpen(true)}
-                onLogout={logout}
-              />
-            </div>
+            <UserMenu
+              initials={user.name.split(" ").map((part) => part[0]).join("").slice(0, 2)}
+              label={user.name}
+              isAdmin={user.role === "admin"}
+              onSettings={() => setActiveTab("settings")}
+              onProfile={() => { setAccount(null); void loadAccountOverview(); setProfileOpen(true); }}
+              onChangePassword={() => setPasswordOpen(true)}
+              onLogout={logout}
+            />
           ) : (
             <span className="view-only-pill">View only</span>
           )}
